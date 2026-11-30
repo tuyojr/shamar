@@ -1,4 +1,4 @@
-use shamar::profile_fs::set_tree_owner;
+use shamar::profile_fs::{set_directory_owner, set_tree_owner};
 use std::fs::hard_link;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -157,4 +157,34 @@ fn tree_owner_update_rejects_a_symlink_root() {
     assert!(set_tree_owner(&profile_link, uid, gid).is_err());
     assert_eq!(mode(&profile), profile_mode);
     assert_eq!(mode(&file), file_mode);
+}
+
+#[test]
+fn directory_owner_update_changes_only_the_selected_directory() {
+    let temp = TestDirectory::new();
+    let home = temp.path().join("home");
+    let data = home.join("data");
+    std::fs::create_dir_all(&data).expect("create profile folders");
+    let (uid, gid) = current_owner(temp.path());
+    let data_mode = mode(&data);
+
+    set_directory_owner(&home, uid, gid, 0o711).expect("secure profile home folder");
+
+    assert_eq!(mode(&home), 0o711);
+    assert_eq!(mode(&data), data_mode);
+    assert_eq!(current_owner(&home), (uid, gid));
+}
+
+#[test]
+fn directory_owner_update_rejects_a_symlink() {
+    let temp = TestDirectory::new();
+    let target = temp.path().join("target");
+    let link = temp.path().join("link");
+    std::fs::create_dir(&target).expect("create target folder");
+    symlink(&target, &link).expect("create folder link");
+    let target_mode = mode(&target);
+    let (uid, gid) = current_owner(temp.path());
+
+    assert!(set_directory_owner(&link, uid, gid, 0o711).is_err());
+    assert_eq!(mode(&target), target_mode);
 }
