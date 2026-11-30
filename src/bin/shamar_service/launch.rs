@@ -1,8 +1,9 @@
 use super::auth::authenticate;
 use super::session::{ActiveSession, ServiceState, supervise_session, terminate_child_group};
 use super::system::{CallerDetails, caller_details, gid_for_name, set_tree_owner, user_ids};
-use super::{CHROMIUM_PATH, Peer, SETPRIV_PATH};
-use shamar::{Profile, Response, SessionInfo};
+use super::{Peer, SETPRIV_PATH};
+use shamar::browser::{FLATPAK_APP_ID, FLATPAK_PATH, GOOGLE_CHROME_PATH, SNAP_CHROMIUM_PATH};
+use shamar::{Browser, Profile, Response, SessionInfo};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -97,11 +98,6 @@ fn chromium_command(
         .arg(format!("--regid={}", peer.gid))
         .arg(format!("--groups={}", context.groups))
         .arg("--")
-        .arg(CHROMIUM_PATH)
-        .arg(format!("--user-data-dir={}", profile.data_dir))
-        .arg(format!("--profile-directory={}", profile.profile_dir))
-        .arg("--no-first-run")
-        .arg("--ozone-platform=wayland")
         .env_clear()
         .env("HOME", context.caller.home.as_str())
         .env("USER", context.caller.name.as_str())
@@ -113,9 +109,37 @@ fn chromium_command(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    append_browser_args(&mut command, profile);
     command.process_group(0);
     command
 }
+
+fn append_browser_args(command: &mut Command, profile: &Profile) {
+    match profile.browser {
+        Browser::ChromiumSnap => {
+            command.arg(SNAP_CHROMIUM_PATH);
+        }
+        Browser::ChromiumFlatpak => {
+            command
+                .arg(FLATPAK_PATH)
+                .arg("run")
+                .arg(format!("--filesystem={}", profile.data_dir))
+                .arg(FLATPAK_APP_ID);
+        }
+        Browser::GoogleChromeDeb => {
+            command.arg(GOOGLE_CHROME_PATH);
+        }
+    }
+    command
+        .arg(format!("--user-data-dir={}", profile.data_dir))
+        .arg(format!("--profile-directory={}", profile.profile_dir))
+        .arg("--no-first-run")
+        .arg("--ozone-platform=wayland");
+}
+
+#[cfg(test)]
+#[path = "../../../tests/unit/launch.rs"]
+mod tests;
 
 fn start_session_supervisor(
     child: Child,
