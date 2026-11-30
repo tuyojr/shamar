@@ -1,34 +1,21 @@
+use super::browser::{ensure_profile_root, select_browser};
 use super::config::{
     desktop_uid, group_exists, load_or_empty_config, run, user_exists, write_config,
 };
 use super::filesystem::{set_owner_recursive, set_private_tree};
-use shamar::{CONFIG_PATH, Config, PROFILE_ROOT, Profile, valid_id, valid_profile_name};
+use shamar::{Browser, CONFIG_PATH, Config, Profile, valid_id, valid_profile_name};
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 const SECRET_DIR: &str = "/etc/shamar/secrets";
-const ROOT: &str = PROFILE_ROOT;
-const SNAP_COMMON: &str = "/var/snap/chromium/common";
-
 pub(super) fn init() -> Result<(), String> {
-    if !Path::new("/snap/bin/chromium").exists() {
-        return Err("Install the Chromium snap before setting up Shamar.".to_owned());
-    }
     if !group_exists("shamar")? {
         run("/usr/sbin/groupadd", &["--system", "shamar"])?;
     }
-    std::fs::create_dir_all(SNAP_COMMON).map_err(|error| error.to_string())?;
-    for path in ["/var", "/var/snap", "/var/snap/chromium", SNAP_COMMON] {
-        let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
-        if metadata.permissions().mode() & 0o001 == 0 {
-            return Err(format!("The desktop account cannot reach {path}."));
-        }
-    }
-    for path in ["/etc/shamar", SECRET_DIR, ROOT] {
+    for path in ["/etc/shamar", SECRET_DIR] {
         std::fs::create_dir_all(path).map_err(|error| error.to_string())?;
-        let mode = if path == ROOT { 0o711 } else { 0o750 };
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o750))
             .map_err(|error| error.to_string())?;
     }
     if !Path::new(CONFIG_PATH).exists() {
@@ -41,7 +28,11 @@ pub(super) fn init() -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn add_profile(id: &str, name: &str) -> Result<(), String> {
+pub(super) fn add_profile(
+    id: &str,
+    name: &str,
+    requested_browser: Option<Browser>,
+) -> Result<(), String> {
     if !valid_id(id) {
         return Err("Use a short ID with lowercase letters, numbers, and hyphens.".to_owned());
     }
@@ -59,9 +50,10 @@ pub(super) fn add_profile(id: &str, name: &str) -> Result<(), String> {
         ));
     }
 
-    init()?;
     let desktop_uid = desktop_uid()?;
-    let profile_root = PathBuf::from(ROOT);
+    let browser = select_browser(requested_browser)?;
+    init()?;
+    let profile_root = ensure_profile_root(browser)?;
 
     let pam_user = format!("shamar-{id}");
     if user_exists(&pam_user)? {
@@ -102,6 +94,7 @@ pub(super) fn add_profile(id: &str, name: &str) -> Result<(), String> {
         name: name.trim().to_owned(),
         pam_user,
         desktop_uid,
+        browser,
         data_dir: data_dir
             .to_str()
             .ok_or("Invalid profile folder.")?
