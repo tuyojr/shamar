@@ -1,12 +1,13 @@
 use super::Peer;
 use super::auth::{CodeConversation, valid_code};
-use super::request::{DeadlineReader, read_request};
+use super::request::{DeadlineReader, read_request, reserve_profile};
+use super::server::ConnectionLimiter;
 use super::session::{
     ActiveSession, ServiceState, heartbeat, lock_profile_request, session_should_lock,
 };
 use super::system::{group_ids_for_user, validate_session};
 use pam_client::ConversationHandler;
-use shamar::{IDLE_LIMIT_MS, MAX_IPC_BYTES, Request, Response, SessionInfo};
+use shamar::{IDLE_LIMIT_MS, MAX_IPC_BYTES, Profile, Request, Response, SessionInfo};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Write};
 use std::os::unix::net::UnixStream;
@@ -207,6 +208,59 @@ fn request_reader_enforces_an_absolute_deadline_for_slow_clients() {
     let reader = DeadlineReader::new(&mut server, Duration::from_millis(50));
     assert!(read_request(reader).is_err());
     writer.join().expect("finish slow writer");
+}
+
+#[test]
+fn request_deadline_includes_time_waiting_in_the_queue() {
+    let (_client, mut server) = UnixStream::pair().expect("create local socket pair");
+    let deadline = Instant::now() + Duration::from_millis(20);
+    thread::sleep(Duration::from_millis(30));
+
+    let reader = DeadlineReader::until(&mut server, deadline);
+
+    assert!(read_request(reader).is_err());
+}
+
+#[test]
+fn profile_owner_is_checked_before_reserving_the_profile() {
+    let profile = Profile {
+        id: "work".to_owned(),
+        name: "Work".to_owned(),
+        pam_user: "shamar-work".to_owned(),
+        desktop_uid: 1000,
+        data_dir: "/var/snap/chromium/common/shamar/profiles/work/data".to_owned(),
+        profile_dir: "Default".to_owned(),
+    };
+    let state = ServiceState {
+        active: Mutex::new(HashMap::new()),
+        busy: Mutex::new(HashSet::new()),
+    };
+
+    assert!(reserve_profile(&profile, peer(2000), &state).is_err());
+    assert!(state.busy.lock().expect("lock busy profiles").is_empty());
+
+    reserve_profile(&profile, peer(1000), &state).expect("owner reserves profile");
+    assert!(
+        state
+            .busy
+            .lock()
+            .expect("lock busy profiles")
+            .contains("work")
+    );
+}
+
+#[test]
+fn connection_limit_keeps_one_account_from_using_all_workers() {
+    let limiter = Arc::new(ConnectionLimiter::default());
+    let first = limiter.acquire(1000).expect("first request slot");
+    let second = limiter.acquire(1000).expect("second request slot");
+
+    assert!(limiter.acquire(1000).is_none());
+    let other_account = limiter.acquire(2000).expect("other account request slot");
+
+    drop(first);
+    assert!(limiter.acquire(1000).is_some());
+    drop((second, other_account));
 }
 
 #[test]
