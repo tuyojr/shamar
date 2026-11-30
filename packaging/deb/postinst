@@ -1,0 +1,22 @@
+#!/bin/sh
+set -e
+
+case "${1:-}" in
+  configure)
+    if ! getent group shamar >/dev/null 2>&1; then
+      groupadd --system shamar
+    fi
+
+    if [ -d /run/systemd/system ]; then
+      systemctl daemon-reload
+      systemctl enable shamar.service
+      if systemctl is-active --quiet shamar.service; then
+        systemctl restart shamar.service
+      else
+        systemctl start shamar.service
+      fi
+    fi
+    ;;
+esac
+
+exit 0
