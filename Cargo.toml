@@ -1,0 +1,32 @@
+[package]
+name = "shamar"
+version = "1.0.0"
+edition = "2024"
+default-run = "shamar"
+rust-version = "1.85"
+license = "MIT"
+description = "Authenticator-protected Chromium profiles for Ubuntu"
+
+[[bin]]
+name = "shamar"
+path = "src/main.rs"
+
+[[bin]]
+name = "shamar-service"
+path = "src/bin/shamar-service.rs"
+
+[[bin]]
+name = "shamar-admin"
+path = "src/bin/shamar-admin.rs"
+
+[dependencies]
+gtk4 = "0.11.5"
+libc = "0.2.191"
+pam-client = "0.5.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+walkdir = "2.5.0"
+zeroize = "1.9.2"
+
+[profile.release]
+overflow-checks = true
