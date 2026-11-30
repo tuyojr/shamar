@@ -23,8 +23,8 @@ pub(super) fn run_service() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     std::fs::set_permissions("/run/shamar", std::fs::Permissions::from_mode(0o750))
         .map_err(|error| error.to_string())?;
-    // Keep the socket private even for the short time before its final mode is set.
-    linux::set_umask(0o117);
+    // Keep created files private and directories usable, including in Chromium.
+    linux::set_umask(0o077);
 
     if let Ok(metadata) = std::fs::symlink_metadata(socket_path) {
         if !metadata.file_type().is_socket() {
