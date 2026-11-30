@@ -10,14 +10,15 @@ use shamar::{
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zeroize::{Zeroize, Zeroizing};
 
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+
 pub(super) fn handle_connection(mut stream: UnixStream, state: Arc<ServiceState>) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
     let reply = match peer_from_socket(&stream) {
-        Ok(peer) => match read_request(&stream) {
+        Ok(peer) => match read_request(DeadlineReader::new(&mut stream, REQUEST_TIMEOUT)) {
             Ok(request) => handle_request(request, peer, &state),
             Err(message) => Response::error(message),
         },
@@ -146,4 +147,35 @@ pub(super) fn read_request(stream: impl Read) -> Result<Request, String> {
     let request = parse_request(&bytes);
     bytes.zeroize();
     request.map_err(|_| "The request was not valid.".to_owned())
+}
+
+pub(super) struct DeadlineReader<'a> {
+    stream: &'a mut UnixStream,
+    deadline: Instant,
+}
+
+impl<'a> DeadlineReader<'a> {
+    pub(super) fn new(stream: &'a mut UnixStream, timeout: Duration) -> Self {
+        Self {
+            stream,
+            deadline: Instant::now() + timeout,
+        }
+    }
+}
+
+impl Read for DeadlineReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "request deadline elapsed",
+            ));
+        }
+        self.stream.set_read_timeout(Some(remaining))?;
+        self.stream.read(buffer)
+    }
 }
