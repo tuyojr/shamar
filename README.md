@@ -91,4 +91,5 @@ Shamar uses the [MIT License](LICENSE). You may use, change, combine, and sell i
 
 - Shamar supports Ubuntu GNOME on Wayland and the Chromium snap.
 - A local administrator can change the setup or read profile files.
+- Only add trusted accounts to the `shamar` group. Group members can reach the service socket; two slow requests from each of two members can occupy all four workers until the two-second read deadlines expire.
 - Closing Chromium after idle time may discard unsaved page text.
