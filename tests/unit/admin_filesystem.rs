@@ -1,6 +1,6 @@
 use super::{
-    copy_profile_tree, copy_regular_file, create_private_directory, is_supported_browser_process,
-    process_effective_uid, read_process_file, set_private_tree,
+    account_ids, copy_profile_tree, copy_regular_file, create_private_directory,
+    is_supported_browser_process, process_effective_uid, read_process_file,
 };
 use std::fs::File;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -18,6 +18,8 @@ impl TestDirectory {
         let path =
             std::env::temp_dir().join(format!("shamar-{label}-{}-{unique}", std::process::id()));
         std::fs::create_dir_all(&path).expect("create temporary test folder");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+            .expect("make temporary test folder private");
         Self(path)
     }
 
@@ -50,6 +52,22 @@ fn profile_tree_copy_keeps_nested_files_and_skips_chromium_singletons() {
         std::fs::read_to_string(destination.join("Default/Preferences"))
             .expect("read copied preferences"),
         "settings"
+    );
+    assert_eq!(
+        std::fs::metadata(&destination)
+            .expect("read copied profile permissions")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        std::fs::metadata(destination.join("Default/Preferences"))
+            .expect("read copied file permissions")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
     );
     assert!(!destination.join("SingletonLock").exists());
     assert!(!destination.join("Default/SingletonCookie").exists());
@@ -114,34 +132,119 @@ fn regular_file_copy_rejects_symbolic_links() {
 }
 
 #[test]
-fn private_tree_sets_private_modes_for_files_and_folders() {
-    let temp = TestDirectory::new("private-tree");
-    let nested = temp.path().join("nested");
-    std::fs::create_dir(&nested).expect("create nested folder");
-    let file = nested.join("Preferences");
-    std::fs::write(&file, "settings").expect("write file");
+fn regular_file_copy_rejects_hard_links() {
+    let temp = TestDirectory::new("copy-file-hardlink");
+    let source = temp.path().join("source");
+    let linked = temp.path().join("linked");
+    let destination = temp.path().join("copy");
+    std::fs::write(&source, "profile state").expect("write source file");
+    std::fs::hard_link(&source, &linked).expect("create hard link");
 
-    set_private_tree(temp.path()).expect("set private tree modes");
+    assert!(copy_regular_file(&linked, &destination).is_err());
+    assert!(!destination.exists());
+}
 
-    let root_mode = std::fs::metadata(temp.path())
-        .expect("read root mode")
-        .permissions()
-        .mode()
-        & 0o777;
-    let nested_mode = std::fs::metadata(&nested)
-        .expect("read nested folder mode")
-        .permissions()
-        .mode()
-        & 0o777;
-    let file_mode = std::fs::metadata(&file)
-        .expect("read file mode")
-        .permissions()
-        .mode()
-        & 0o777;
+#[test]
+fn regular_file_copy_rejects_device_files() {
+    let temp = TestDirectory::new("copy-device-file");
+    let destination = temp.path().join("copy");
 
-    assert_eq!(root_mode, 0o700);
-    assert_eq!(nested_mode, 0o700);
-    assert_eq!(file_mode, 0o600);
+    assert!(copy_regular_file(Path::new("/dev/null"), &destination).is_err());
+    assert!(!destination.exists());
+}
+
+#[test]
+fn regular_file_copy_does_not_replace_an_existing_destination() {
+    let temp = TestDirectory::new("copy-existing-destination");
+    let source = temp.path().join("source");
+    let destination = temp.path().join("destination");
+    std::fs::write(&source, "new data").expect("write source file");
+    std::fs::write(&destination, "keep old data").expect("write destination file");
+
+    assert!(copy_regular_file(&source, &destination).is_err());
+    assert_eq!(
+        std::fs::read_to_string(destination).expect("read unchanged destination"),
+        "keep old data"
+    );
+}
+
+#[test]
+fn profile_tree_copy_rejects_hard_links() {
+    let temp = TestDirectory::new("copy-tree-hardlink");
+    let source = temp.path().join("source");
+    std::fs::create_dir(&source).expect("create source folder");
+    std::fs::write(temp.path().join("outside"), "outside data").expect("write outside file");
+    std::fs::hard_link(temp.path().join("outside"), source.join("linked-file"))
+        .expect("create source hard link");
+
+    assert!(copy_profile_tree(&source, &temp.path().join("destination")).is_err());
+}
+
+#[test]
+fn copy_rejects_a_symlink_in_the_source_parent_path() {
+    let temp = TestDirectory::new("copy-parent-symlink");
+    let source = temp.path().join("source");
+    let alias = temp.path().join("source-alias");
+    std::fs::create_dir(&source).expect("create source folder");
+    std::fs::write(source.join("state"), "profile state").expect("write source file");
+    symlink(&source, &alias).expect("create source folder link");
+
+    assert!(copy_regular_file(&alias.join("state"), &temp.path().join("copy")).is_err());
+    assert!(!temp.path().join("copy").exists());
+}
+
+#[test]
+fn copy_does_not_follow_a_symlink_in_the_destination_parent_path() {
+    let temp = TestDirectory::new("copy-destination-parent-symlink");
+    let source = temp.path().join("source");
+    let outside = temp.path().join("outside");
+    let alias = temp.path().join("destination-alias");
+    std::fs::create_dir(&outside).expect("create outside folder");
+    std::fs::write(&source, "profile state").expect("write source file");
+    symlink(&outside, &alias).expect("create destination folder link");
+
+    assert!(copy_regular_file(&source, &alias.join("copy")).is_err());
+    assert!(!outside.join("copy").exists());
+}
+
+#[test]
+fn copy_rejects_a_destination_parent_writable_by_other_accounts() {
+    let temp = TestDirectory::new("copy-open-destination");
+    let source = temp.path().join("source");
+    let destination = temp.path().join("destination");
+    std::fs::write(&source, "profile state").expect("write source file");
+    std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o777))
+        .expect("make destination parent writable by others");
+
+    assert!(copy_regular_file(&source, &destination).is_err());
+    assert!(!destination.exists());
+}
+
+#[test]
+fn profile_tree_copy_rejects_excessive_nesting() {
+    let temp = TestDirectory::new("copy-deep-tree");
+    let source = temp.path().join("source");
+    std::fs::create_dir(&source).expect("create source folder");
+    let mut current = source.clone();
+    for _ in 0..65 {
+        current.push("nested");
+        std::fs::create_dir(&current).expect("create nested source folder");
+    }
+
+    assert!(copy_profile_tree(&source, &temp.path().join("destination")).is_err());
+}
+
+#[test]
+fn account_lookup_requires_a_complete_matching_passwd_record() {
+    let passwd =
+        "root:x:0:0:root:/root:/bin/sh\nshamar-work:x:991:987::/var/lib/shamar:/usr/sbin/nologin\n";
+
+    assert_eq!(account_ids(passwd, "shamar-work"), Some((991, 987)));
+    assert_eq!(account_ids(passwd, "shamar-other"), None);
+    assert_eq!(
+        account_ids("shamar-work:x:bad:987::/:/bin/false\n", "shamar-work"),
+        None
+    );
 }
 
 #[test]
@@ -187,27 +290,6 @@ fn process_details_stay_with_the_open_directory_after_rename() {
 
     assert_eq!(comm, "chromium\n");
     assert_eq!(process_effective_uid(&status), Some(1000));
-}
-
-#[test]
-fn private_tree_does_not_change_permissions_through_a_link() {
-    let temp = TestDirectory::new("private-symlink");
-    let outside = temp.path().join("outside");
-    let profile = temp.path().join("profile");
-    std::fs::write(&outside, "outside data").expect("write external file");
-    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o644))
-        .expect("set external file mode");
-    std::fs::create_dir(&profile).expect("create profile folder");
-    symlink(&outside, profile.join("linked-file")).expect("link to external file");
-
-    set_private_tree(&profile).expect("set private profile modes");
-
-    let outside_mode = std::fs::metadata(&outside)
-        .expect("read external file mode")
-        .permissions()
-        .mode()
-        & 0o777;
-    assert_eq!(outside_mode, 0o644);
 }
 
 #[test]
