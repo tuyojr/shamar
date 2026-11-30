@@ -26,11 +26,13 @@ fn args_for(browser: Browser) -> Vec<String> {
 #[test]
 fn flatpak_launch_only_opens_the_selected_profile_folder() {
     let args = args_for(Browser::ChromiumFlatpak);
+    assert!(args.iter().any(|arg| arg == "--system"));
 
     assert_eq!(args[0], "/usr/bin/flatpak");
     assert_eq!(args[1], "run");
-    assert_eq!(args[2], "--filesystem=/var/lib/shamar/profiles/work/data");
-    assert_eq!(args[3], "org.chromium.Chromium");
+    assert_eq!(args[2], "--system");
+    assert_eq!(args[3], "--filesystem=/var/lib/shamar/profiles/work/data");
+    assert_eq!(args[4], "org.chromium.Chromium");
     assert!(args.contains(&"--user-data-dir=/var/lib/shamar/profiles/work/data".to_owned()));
     assert!(args.contains(&"--profile-directory=Default".to_owned()));
 }
