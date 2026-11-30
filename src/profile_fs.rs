@@ -6,6 +6,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path};
 
+#[path = "profile_fs/copy.rs"]
+mod copy;
+pub use copy::{copy_profile_tree, copy_regular_file, create_private_directory};
+
 const MAX_PROFILE_TREE_DEPTH: usize = 64;
 
 struct DirectoryFrame {
@@ -27,6 +31,19 @@ pub fn set_tree_owner(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
         let _ = set_mode(&root, 0);
     }
     result
+}
+
+/// Sets ownership and mode on one directory without following symbolic links.
+pub fn set_directory_owner(path: &Path, uid: u32, gid: u32, mode: u32) -> io::Result<()> {
+    if mode & !0o777 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "directory mode contains unsupported bits",
+        ));
+    }
+    let directory = open_absolute_directory(path)?;
+    set_owner(&directory, uid, gid)?;
+    set_mode(&directory, mode)
 }
 
 fn open_absolute_directory(path: &Path) -> io::Result<File> {
