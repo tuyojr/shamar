@@ -11,10 +11,8 @@ impl TestDirectory {
             .duration_since(UNIX_EPOCH)
             .expect("system clock is after the Unix epoch")
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "shamar-socket-{}-{unique}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("shamar-socket-{}-{unique}", std::process::id()));
         std::fs::create_dir(&path).expect("create temporary test folder");
         Self(path)
     }
