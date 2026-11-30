@@ -1,6 +1,6 @@
 use shamar::{
-    Config, MAX_PROFILES, PROFILE_ROOT, Profile, parse_config, valid_id, valid_profile_directory,
-    valid_profile_name, validate_config,
+    Browser, Config, MAX_PROFILES, PROFILE_ROOT, Profile, parse_config, valid_id,
+    valid_profile_directory, valid_profile_name, validate_config,
 };
 
 fn profile(id: &str) -> Profile {
@@ -9,6 +9,7 @@ fn profile(id: &str) -> Profile {
         name: "Work".to_owned(),
         pam_user: format!("shamar-{id}"),
         desktop_uid: 1000,
+        browser: Browser::ChromiumSnap,
         data_dir: format!("{PROFILE_ROOT}/{id}/data"),
         profile_dir: "Default".to_owned(),
     }
@@ -73,6 +74,60 @@ fn valid_profile_configuration_is_accepted() {
         profiles: vec![profile("work")],
     };
     assert!(validate_config(&config).is_ok());
+}
+
+#[test]
+fn browser_choices_have_stable_cli_names_and_storage_paths() {
+    assert_eq!(Browser::from_cli_name("snap"), Some(Browser::ChromiumSnap));
+    assert_eq!(
+        Browser::from_cli_name("flatpak"),
+        Some(Browser::ChromiumFlatpak)
+    );
+    assert_eq!(
+        Browser::from_cli_name("chrome"),
+        Some(Browser::GoogleChromeDeb)
+    );
+    assert_eq!(Browser::from_cli_name("anything"), None);
+    assert_eq!(
+        Browser::ChromiumFlatpak.data_dir("work"),
+        "/var/lib/shamar/profiles/work/data"
+    );
+    assert_eq!(
+        Browser::GoogleChromeDeb.data_dir("work"),
+        "/var/lib/shamar/profiles/work/data"
+    );
+}
+
+#[test]
+fn old_profile_settings_default_to_the_chromium_snap() {
+    let old_config = format!(
+        r#"{{"profiles":[{{"id":"work","name":"Work","pam_user":"shamar-work","desktop_uid":1000,"data_dir":"{PROFILE_ROOT}/work/data","profile_dir":"Default"}}]}}"#
+    );
+
+    let parsed = parse_config(&old_config).expect("read settings written before browser choice");
+
+    assert_eq!(parsed.profiles[0].browser, Browser::ChromiumSnap);
+}
+
+#[test]
+fn data_paths_must_match_the_selected_browser_storage_root() {
+    let mut profile = profile("work");
+    profile.browser = Browser::ChromiumFlatpak;
+    profile.data_dir = Browser::ChromiumFlatpak.data_dir("work");
+    assert!(
+        validate_config(&Config {
+            profiles: vec![profile.clone()],
+        })
+        .is_ok()
+    );
+
+    profile.data_dir = format!("{PROFILE_ROOT}/work/data");
+    assert!(
+        validate_config(&Config {
+            profiles: vec![profile],
+        })
+        .is_err()
+    );
 }
 
 #[test]
