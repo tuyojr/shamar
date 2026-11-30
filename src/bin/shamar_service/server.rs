@@ -1,16 +1,70 @@
-use super::request::handle_connection;
+use super::request::{REQUEST_TIMEOUT, handle_connection};
 use super::session::ServiceState;
 use super::system::{gid_for_name, lock_all_profiles, require_root};
-use shamar::SOCKET_PATH;
 use shamar::linux;
+use shamar::{Response, SOCKET_PATH};
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
+use std::sync::mpsc::TrySendError;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
+use std::time::{Duration, Instant};
 
 const WORKER_COUNT: usize = 4;
 const CONNECTION_QUEUE: usize = 16;
+const MAX_CONNECTIONS_PER_UID: usize = 2;
+
+#[derive(Default)]
+pub(super) struct ConnectionLimiter {
+    active: Mutex<HashMap<u32, usize>>,
+}
+
+pub(super) struct ConnectionPermit {
+    uid: u32,
+    limiter: Arc<ConnectionLimiter>,
+}
+
+impl ConnectionLimiter {
+    pub(super) fn acquire(self: &Arc<Self>, uid: u32) -> Option<ConnectionPermit> {
+        let mut active = self.active.lock().ok()?;
+        let count = active.entry(uid).or_default();
+        if *count >= MAX_CONNECTIONS_PER_UID {
+            return None;
+        }
+        *count += 1;
+        Some(ConnectionPermit {
+            uid,
+            limiter: Arc::clone(self),
+        })
+    }
+}
+
+impl Drop for ConnectionPermit {
+    fn drop(&mut self) {
+        let Ok(mut active) = self.limiter.active.lock() else {
+            return;
+        };
+        let remove_uid = match active.get_mut(&self.uid) {
+            Some(count) => {
+                *count -= 1;
+                *count == 0
+            }
+            None => false,
+        };
+        if remove_uid {
+            active.remove(&self.uid);
+        }
+    }
+}
+
+struct WorkerConnection {
+    stream: UnixStream,
+    _permit: ConnectionPermit,
+    deadline: Instant,
+}
 
 pub(super) fn run_service() -> Result<(), String> {
     require_root()?;
@@ -41,8 +95,9 @@ pub(super) fn run_service() -> Result<(), String> {
         active: Mutex::new(HashMap::new()),
         busy: Mutex::new(HashSet::new()),
     });
+    let limiter = Arc::new(ConnectionLimiter::default());
 
-    let (sender, receiver) = mpsc::sync_channel::<UnixStream>(CONNECTION_QUEUE);
+    let (sender, receiver) = mpsc::sync_channel::<WorkerConnection>(CONNECTION_QUEUE);
     let receiver = Arc::new(Mutex::new(receiver));
     for worker_id in 0..WORKER_COUNT {
         let receiver = Arc::clone(&receiver);
@@ -55,11 +110,17 @@ pub(super) fn run_service() -> Result<(), String> {
                         Ok(receiver) => receiver.recv(),
                         Err(_) => return,
                     };
-                    let stream = match connection {
-                        Ok(stream) => stream,
+                    let connection = match connection {
+                        Ok(connection) => connection,
                         Err(_) => return,
                     };
-                    handle_connection(stream, Arc::clone(&state));
+                    let WorkerConnection {
+                        stream,
+                        _permit,
+                        deadline,
+                    } = connection;
+                    handle_connection(stream, deadline, Arc::clone(&state));
+                    drop(_permit);
                 }
             })
             .map_err(|error| format!("Could not start a request worker: {error}"))?;
@@ -68,12 +129,44 @@ pub(super) fn run_service() -> Result<(), String> {
     for connection in listener.incoming() {
         match connection {
             Ok(stream) => {
-                if sender.send(stream).is_err() {
-                    return Err("Shamar's request workers stopped.".to_owned());
+                let uid = match linux::peer_credentials(stream.as_raw_fd()) {
+                    Ok(credentials) => credentials.uid,
+                    Err(error) => {
+                        eprintln!(
+                            "shamar-service: could not read socket peer credentials: {error}"
+                        );
+                        continue;
+                    }
+                };
+                let Some(permit) = limiter.acquire(uid) else {
+                    reject_connection(stream, "Too many simultaneous requests.");
+                    continue;
+                };
+                let connection = WorkerConnection {
+                    stream,
+                    _permit: permit,
+                    deadline: Instant::now() + REQUEST_TIMEOUT,
+                };
+                match sender.try_send(connection) {
+                    Ok(()) => {}
+                    Err(TrySendError::Full(connection)) => {
+                        reject_connection(connection.stream, "The Shamar service is busy.");
+                    }
+                    Err(TrySendError::Disconnected(_)) => {
+                        return Err("Shamar's request workers stopped.".to_owned());
+                    }
                 }
             }
             Err(error) => eprintln!("shamar-service: socket error: {error}"),
         }
     }
     Ok(())
+}
+
+fn reject_connection(mut stream: UnixStream, message: &str) {
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+    let response = Response::error(message);
+    if serde_json::to_writer(&mut stream, &response).is_ok() {
+        let _ = stream.write_all(b"\n");
+    }
 }
