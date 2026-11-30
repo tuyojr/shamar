@@ -1,6 +1,6 @@
 use super::config::write_config;
 use super::filesystem::{
-    copy_profile_tree, copy_regular_file, create_private_directory, ensure_chromium_closed,
+    copy_profile_tree, copy_regular_file, create_private_directory, ensure_browser_closed,
     set_owner_recursive, set_private_tree,
 };
 use shamar::{read_config, valid_id, valid_profile_directory};
@@ -16,7 +16,7 @@ pub(super) fn import_profile(id: &str, source: &str, profile_dir: &str) -> Resul
         .iter_mut()
         .find(|profile| profile.id == id)
         .ok_or_else(|| "That Shamar profile does not exist.".to_owned())?;
-    ensure_chromium_closed(profile.desktop_uid)?;
+    ensure_browser_closed(profile.desktop_uid)?;
 
     let source_root = Path::new(source)
         .canonicalize()
