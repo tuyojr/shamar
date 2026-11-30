@@ -1,9 +1,9 @@
-use crate::{valid_id, valid_profile_directory, valid_profile_name};
+use crate::{Browser, valid_id, valid_profile_directory, valid_profile_name};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
 pub const CONFIG_PATH: &str = "/etc/shamar/profiles.json";
-pub const PROFILE_ROOT: &str = "/var/snap/chromium/common/shamar/profiles";
+pub const PROFILE_ROOT: &str = crate::browser::SNAP_PROFILE_ROOT;
 pub const MAX_PROFILES: usize = 64;
 const MAX_CONFIG_BYTES: usize = 128 * 1024;
 
@@ -20,6 +20,8 @@ pub struct Profile {
     pub name: String,
     pub pam_user: String,
     pub desktop_uid: u32,
+    #[serde(default)]
+    pub browser: Browser,
     pub data_dir: String,
     pub profile_dir: String,
 }
@@ -74,7 +76,7 @@ fn validate_profile<'a>(
     if !valid_profile_directory(&profile.profile_dir) {
         return Err("Profile settings contain an invalid Chromium profile name.".to_owned());
     }
-    let expected = format!("{PROFILE_ROOT}/{}/data", profile.id);
+    let expected = profile.browser.data_dir(&profile.id);
     if profile.data_dir != expected {
         return Err("Profile settings contain an invalid data path.".to_owned());
     }
