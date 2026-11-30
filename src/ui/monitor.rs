@@ -67,5 +67,5 @@ fn gnome_idle_ms() -> Option<u64> {
             None::<&gtk::gio::Cancellable>,
         )
         .ok()?;
-    value.get::<(u64,)>().ok().map(|tuple| tuple.0)
+    value.get::<(u64,)>().map(|tuple| tuple.0)
 }
