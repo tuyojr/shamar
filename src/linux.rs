@@ -5,7 +5,6 @@ use std::path::Path;
 
 #[derive(Clone, Copy, Debug)]
 pub struct PeerCredentials {
-    pub pid: i32,
     pub uid: u32,
     pub gid: u32,
 }
@@ -112,7 +111,6 @@ pub fn peer_credentials(fd: RawFd) -> io::Result<PeerCredentials> {
         ));
     }
     Ok(PeerCredentials {
-        pid: credentials.pid,
         uid: credentials.uid,
         gid: credentials.gid,
     })
