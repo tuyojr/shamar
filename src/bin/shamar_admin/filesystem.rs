@@ -89,7 +89,7 @@ pub(super) fn set_private_tree(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn ensure_chromium_closed(target_uid: u32) -> Result<(), String> {
+pub(super) fn ensure_browser_closed(target_uid: u32) -> Result<(), String> {
     let entries = std::fs::read_dir("/proc").map_err(|error| error.to_string())?;
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -104,7 +104,7 @@ pub(super) fn ensure_chromium_closed(target_uid: u32) -> Result<(), String> {
             Ok(comm) => comm,
             Err(_) => continue,
         };
-        if !is_chromium_process(&comm) {
+        if !is_supported_browser_process(&comm) {
             continue;
         }
         let status = match read_process_file(&process_directory, "status") {
@@ -112,7 +112,9 @@ pub(super) fn ensure_chromium_closed(target_uid: u32) -> Result<(), String> {
             Err(_) => continue,
         };
         if process_effective_uid(&status) == Some(target_uid) {
-            return Err("Close all Chromium windows before importing a profile.".to_owned());
+            return Err(
+                "Close all supported browser windows before importing a profile.".to_owned(),
+            );
         }
     }
     Ok(())
@@ -126,7 +128,7 @@ pub(super) fn read_process_file(
     std::fs::read_to_string(Path::new(&directory_path).join(file_name))
 }
 
-fn is_chromium_process(comm: &str) -> bool {
+fn is_supported_browser_process(comm: &str) -> bool {
     let comm = comm.trim().to_ascii_lowercase();
     comm.starts_with("chromium") || comm == "chrome" || comm == "chrome_crashpad"
 }
