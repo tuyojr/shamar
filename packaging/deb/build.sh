@@ -60,9 +60,9 @@ Section: utils
 Priority: optional
 Architecture: $architecture
 Maintainer: Shamar maintainers
-Depends: libgtk-4-1, libpam0g, libpam-google-authenticator, snapd, systemd
-Description: authenticator-protected Chromium profiles
- Shamar asks for an authenticator code before opening a protected Chromium profile.
+Depends: libgtk-4-1, libpam0g, libpam-google-authenticator, systemd
+Description: authenticator-protected browser profiles
+ Shamar asks for an authenticator code before opening a protected Chromium or Chrome profile.
 EOF
 
 package_file="$dist_dir/shamar_${version}_${architecture}.deb"
