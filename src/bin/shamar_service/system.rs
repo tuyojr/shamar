@@ -37,49 +37,53 @@ pub(super) struct CallerDetails {
 }
 
 pub(super) fn caller_details(peer: Peer) -> Result<CallerDetails, String> {
-    let status = std::fs::read_to_string(format!("/proc/{}/status", peer.pid))
-        .map_err(|_| "The desktop session ended. Try again.".to_owned())?;
-    let mut uid_matches = false;
     let mut home_and_name = None;
-    let mut groups = Vec::new();
-    let mut primary_gid = peer.gid;
-    for line in status.lines() {
-        if let Some(value) = line.strip_prefix("Uid:") {
-            uid_matches = value
-                .split_whitespace()
-                .next()
-                .and_then(|value| value.parse::<u32>().ok())
-                == Some(peer.uid);
-        } else if let Some(value) = line.strip_prefix("Gid:") {
-            primary_gid = value
-                .split_whitespace()
-                .next()
-                .and_then(|value| value.parse::<u32>().ok())
-                .unwrap_or(peer.gid);
-        } else if let Some(value) = line.strip_prefix("Groups:") {
-            groups = value
-                .split_whitespace()
-                .filter_map(|item| item.parse::<u32>().ok())
-                .collect();
-        }
-    }
-    if !uid_matches {
-        return Err("The desktop session changed. Try again.".to_owned());
-    }
-    groups.push(primary_gid);
-    groups.sort_unstable();
-    groups.dedup();
-
     let passwd = std::fs::read_to_string("/etc/passwd").map_err(|error| error.to_string())?;
+    let mut primary_gid = None;
     for line in passwd.lines() {
         let fields = line.split(':').collect::<Vec<_>>();
         if fields.len() >= 7 && fields[2].parse::<u32>().ok() == Some(peer.uid) {
+            primary_gid = Some(
+                fields[3]
+                    .parse::<u32>()
+                    .map_err(|error| error.to_string())?,
+            );
             home_and_name = Some((fields[0].to_owned(), fields[5].to_owned()));
             break;
         }
     }
     let (name, home) = home_and_name.ok_or_else(|| "The desktop user was not found.".to_owned())?;
+    let primary_gid = primary_gid.ok_or_else(|| "The desktop user was not found.".to_owned())?;
+    // Resolve groups from the account file so a reused PID cannot supply them.
+    let group_file = std::fs::read_to_string("/etc/group").map_err(|error| error.to_string())?;
+    let groups = group_ids_for_user(&group_file, &name, primary_gid, peer.gid)?;
     Ok(CallerDetails { name, home, groups })
+}
+
+pub(super) fn group_ids_for_user(
+    group_file: &str,
+    username: &str,
+    primary_gid: u32,
+    peer_gid: u32,
+) -> Result<Vec<u32>, String> {
+    let mut groups = vec![primary_gid, peer_gid];
+    for line in group_file
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    {
+        let fields = line.splitn(4, ':').collect::<Vec<_>>();
+        if fields.len() != 4 || !fields[3].split(',').any(|member| member == username) {
+            continue;
+        }
+        groups.push(
+            fields[2]
+                .parse::<u32>()
+                .map_err(|error| error.to_string())?,
+        );
+    }
+    groups.sort_unstable();
+    groups.dedup();
+    Ok(groups)
 }
 
 pub(super) fn user_ids(username: &str) -> Result<(u32, u32), String> {
