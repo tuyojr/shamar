@@ -2,7 +2,7 @@ use super::browser::{ensure_profile_root, select_browser};
 use super::config::{
     desktop_uid, group_exists, load_or_empty_config, run, user_exists, write_config,
 };
-use super::filesystem::{set_owner_recursive, set_private_tree};
+use super::filesystem::set_owner_recursive;
 use shamar::{Browser, CONFIG_PATH, Config, Profile, valid_id, valid_profile_name};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -79,9 +79,8 @@ pub(super) fn add_profile(
     )?;
     std::fs::create_dir_all(&data_dir).map_err(|error| error.to_string())?;
     set_owner_recursive(&home, &pam_user)?;
-    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o711))
+    shamar::profile_fs::set_directory_owner(&home, 0, 0, 0o711)
         .map_err(|error| error.to_string())?;
-    set_private_tree(&data_dir)?;
 
     let secret_path = format!("{SECRET_DIR}/{pam_user}.google_authenticator");
     generate_authenticator(&secret_path, name)?;
