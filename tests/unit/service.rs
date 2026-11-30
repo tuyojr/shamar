@@ -1,14 +1,15 @@
 use super::Peer;
 use super::auth::{CodeConversation, valid_code};
-use super::request::read_request;
+use super::request::{DeadlineReader, read_request};
 use super::session::{
     ActiveSession, ServiceState, heartbeat, lock_profile_request, session_should_lock,
 };
-use super::system::validate_session;
+use super::system::{group_ids_for_user, validate_session};
 use pam_client::ConversationHandler;
 use shamar::{IDLE_LIMIT_MS, MAX_IPC_BYTES, Request, Response, SessionInfo};
 use std::collections::{HashMap, HashSet};
-use std::io::Cursor;
+use std::io::{Cursor, Write};
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -17,7 +18,6 @@ use zeroize::Zeroizing;
 
 fn peer(uid: u32) -> Peer {
     Peer {
-        pid: std::process::id() as i32,
         uid,
         gid: uid,
     }
@@ -98,6 +98,24 @@ fn desktop_session_details_must_match_the_peer_and_wayland_format() {
 }
 
 #[test]
+fn caller_groups_come_from_the_account_record_and_include_socket_gids() {
+    let group_file =
+        "users:x:1000:\nvideo:x:27:alice,bob\nrender:x:109:alice\nother:x:300:alice2\n";
+
+    let groups = group_ids_for_user(group_file, "alice", 1000, 1000)
+        .expect("resolve account group memberships");
+
+    assert_eq!(groups, vec![27, 109, 1000]);
+}
+
+#[test]
+fn caller_group_lookup_rejects_a_malformed_matching_group() {
+    let result = group_ids_for_user("video:x:not-a-number:alice\n", "alice", 1000, 1000);
+
+    assert!(result.is_err());
+}
+
+#[test]
 fn request_reader_accepts_valid_request_and_rejects_empty_or_malformed_data() {
     assert_eq!(
         read_request_bytes(br#"{"action":"list"}"#).expect("read valid list request"),
@@ -162,25 +180,34 @@ fn heartbeat_requests_lock_at_the_idle_limit() {
 }
 
 #[test]
-fn a_user_can_lock_their_profile_and_wait_for_its_close() {
+fn a_user_can_request_a_profile_lock_without_waiting_for_its_close() {
     let session = active_session(1000);
-    let state = Arc::new(state_with_session("work", Arc::clone(&session)));
-    let state_for_cleanup = Arc::clone(&state);
-    let cleanup = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(30));
-        state_for_cleanup
-            .active
-            .lock()
-            .expect("lock active sessions")
-            .remove("work");
-    });
+    let state = state_with_session("work", Arc::clone(&session));
 
     let response = lock_profile_request("work", peer(1000), &state);
 
-    cleanup.join().expect("finish session cleanup");
     assert!(response.ok);
-    assert!(response.locked);
+    assert!(!response.locked);
+    assert!(state
+        .active
+        .lock()
+        .expect("lock active sessions")
+        .contains_key("work"));
     assert!(session.lock_requested.load(Ordering::Acquire));
+}
+
+#[test]
+fn request_reader_enforces_an_absolute_deadline_for_slow_clients() {
+    let (mut client, mut server) = UnixStream::pair().expect("create local socket pair");
+    let writer = thread::spawn(move || {
+        client.write_all(b"{").expect("send first byte");
+        thread::sleep(Duration::from_millis(100));
+        let _ = client.write_all(b"\"action\":\"list\"}\n");
+    });
+
+    let reader = DeadlineReader::new(&mut server, Duration::from_millis(50));
+    assert!(read_request(reader).is_err());
+    writer.join().expect("finish slow writer");
 }
 
 #[test]
