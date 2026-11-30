@@ -64,6 +64,20 @@ fn response_defaults_omitted_optional_fields() {
 }
 
 #[test]
+fn response_rejects_unknown_top_level_and_profile_fields() {
+    let unknown_response_field =
+        r#"{"ok":true,"message":"ok","unexpected":true}"#;
+    let unknown_profile_field = r#"{
+        "ok":true,
+        "message":"ok",
+        "profiles":[{"id":"work","name":"Work","unexpected":true}]
+    }"#;
+
+    assert!(serde_json::from_str::<Response>(unknown_response_field).is_err());
+    assert!(serde_json::from_str::<Response>(unknown_profile_field).is_err());
+}
+
+#[test]
 fn response_builders_set_consistent_flags() {
     let error = Response::error("bad request");
     assert!(!error.ok);
