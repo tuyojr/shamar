@@ -1,0 +1,6 @@
+/target/
+/dist/
+/.agents/
+/.codex/
+/conversation-standard.md
+/rust-best-practices.md
