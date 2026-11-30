@@ -1,4 +1,7 @@
-use super::{copy_profile_tree, copy_regular_file, set_private_tree};
+use super::{
+    copy_profile_tree, copy_regular_file, is_chromium_process, process_effective_uid,
+    set_private_tree,
+};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -159,4 +162,22 @@ fn private_tree_does_not_change_permissions_through_a_link() {
         .mode()
         & 0o777;
     assert_eq!(outside_mode, 0o644);
+}
+
+#[test]
+fn chromium_process_names_are_matched_without_accepting_similar_names() {
+    assert!(is_chromium_process("chromium"));
+    assert!(is_chromium_process("chrome"));
+    assert!(is_chromium_process("chrome_crashpad"));
+    assert!(!is_chromium_process("my-chromium-helper"));
+    assert!(!is_chromium_process("firefox"));
+}
+
+#[test]
+fn process_uid_parser_uses_effective_uid() {
+    assert_eq!(
+        process_effective_uid("Name:\tchromium\nUid:\t1000\t1001\t1002\t1001\n"),
+        Some(1001)
+    );
+    assert_eq!(process_effective_uid("Name:\tchromium\n"), None);
 }
