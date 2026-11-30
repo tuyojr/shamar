@@ -61,10 +61,14 @@ pub(super) fn connect_lock(button: &gtk::Button, widgets: &WindowWidgets) {
             return;
         };
         match send_request(&Request::Lock { profile_id }) {
-            Ok(reply) if reply.ok => {
+            Ok(reply) if reply.ok && reply.locked => {
                 active_profile.replace(None);
                 lock_button.set_sensitive(false);
                 status.set_text("Profile locked. Enter a new code to open it again.");
+            }
+            Ok(reply) if reply.ok => {
+                lock_button.set_sensitive(false);
+                status.set_text("Profile is closing. Shamar will lock it when Chromium closes.");
             }
             Ok(reply) => status.set_text(&reply.message),
             Err(message) => status.set_text(&message),
