@@ -1,6 +1,7 @@
 use std::ffi::CString;
 use std::io;
 use std::os::fd::RawFd;
+use std::os::unix::net::UnixListener;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug)]
@@ -14,9 +15,27 @@ pub fn effective_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-pub fn set_umask(mask: u32) {
-    // SAFETY: umask takes a scalar mode and has no memory preconditions.
-    unsafe { libc::umask(mask as libc::mode_t) };
+/// Binds a Unix socket while denying group and other access during creation.
+///
+/// The previous process umask is restored on success or error. Call this before starting
+/// worker threads because the umask applies to the whole process.
+pub fn bind_unix_socket(path: &Path) -> io::Result<UnixListener> {
+    let _restore_umask = RestoreUmask {
+        // SAFETY: umask takes a scalar mode and has no memory preconditions.
+        previous: unsafe { libc::umask(0o077) },
+    };
+    UnixListener::bind(path)
+}
+
+struct RestoreUmask {
+    previous: libc::mode_t,
+}
+
+impl Drop for RestoreUmask {
+    fn drop(&mut self) {
+        // SAFETY: umask takes a scalar mode and has no memory preconditions.
+        unsafe { libc::umask(self.previous) };
+    }
 }
 
 pub fn chown_nofollow(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
