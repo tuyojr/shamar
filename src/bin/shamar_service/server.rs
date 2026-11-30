@@ -23,9 +23,6 @@ pub(super) fn run_service() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     std::fs::set_permissions("/run/shamar", std::fs::Permissions::from_mode(0o750))
         .map_err(|error| error.to_string())?;
-    // Keep created files private and directories usable, including in Chromium.
-    linux::set_umask(0o077);
-
     if let Ok(metadata) = std::fs::symlink_metadata(socket_path) {
         if !metadata.file_type().is_socket() {
             return Err("The Shamar socket path is not a socket.".to_owned());
@@ -33,7 +30,7 @@ pub(super) fn run_service() -> Result<(), String> {
         std::fs::remove_file(socket_path).map_err(|error| error.to_string())?;
     }
 
-    let listener = UnixListener::bind(socket_path).map_err(|error| error.to_string())?;
+    let listener = linux::bind_unix_socket(socket_path).map_err(|error| error.to_string())?;
     let group_id = runtime_group;
     // The socket is reachable only by users added to the shamar group.
     linux::chown_nofollow(socket_path, 0, group_id).map_err(|error| error.to_string())?;
