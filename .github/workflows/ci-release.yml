@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          components: clippy, rustfmt
+      - name: Install build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential libgtk-4-dev libpam0g-dev libpam-google-authenticator pkg-config pipx
+      - run: cargo generate-lockfile
+      - run: pipx run pre-commit run --all-files
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --all-targets --locked
+
+  publish:
+    name: publish
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - name: Install build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential libgtk-4-dev libpam0g-dev libpam-google-authenticator pkg-config
+      - run: cargo generate-lockfile
+      - run: cargo build --release --locked
+      - name: Build Debian package
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          SHAMAR_PACKAGE_VERSION="${version}+${GITHUB_RUN_NUMBER}" sh packaging/deb/build.sh
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          package_version="${version}+${GITHUB_RUN_NUMBER}"
+          tag="v${package_version}"
+          deb="dist/shamar_${package_version}_amd64.deb"
+          checksum="${deb}.sha256"
+          sha256sum "$deb" > "$checksum"
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$deb" "$checksum" --clobber
+          else
+            gh release create "$tag" "$deb" "$checksum" \
+              --target "$GITHUB_SHA" \
+              --title "Shamar $package_version" \
+              --notes "Built from main at $GITHUB_SHA." \
+              --latest
+          fi
