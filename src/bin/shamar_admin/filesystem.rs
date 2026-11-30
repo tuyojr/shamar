@@ -112,6 +112,7 @@ fn process_effective_uid(status: &str) -> Option<u32> {
         .split_whitespace()
         .nth(1)?
         .parse()
+        .ok()
 }
 
 #[cfg(test)]
