@@ -21,16 +21,37 @@ jobs:
       - name: Install build packages
         run: |
           sudo apt-get update
-          sudo apt-get install --yes build-essential libgtk-4-dev libpam0g-dev libpam-google-authenticator pkg-config pipx
-      - run: cargo generate-lockfile
+          sudo apt-get install --yes build-essential libclang-dev libgtk-4-dev libpam0g-dev libpam-google-authenticator pkg-config pipx
+      - run: cargo fmt --all -- --check
       - run: pipx run pre-commit run --all-files
+      - name: Check dependency advisories
+        run: |
+          cargo install cargo-audit --locked --version 0.23.0
+          cargo audit --deny warnings
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --all-targets --locked
+      - run: cargo test --all-targets --locked --no-fail-fast
+      - run: cargo test --doc --locked --no-fail-fast
+
+  code_scan:
+    name: code scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: rust
+          build-mode: none
+          queries: +security-extended
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
 
   publish:
     name: publish
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: check
+    needs: [check, code_scan]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -40,8 +61,7 @@ jobs:
       - name: Install build packages
         run: |
           sudo apt-get update
-          sudo apt-get install --yes build-essential libgtk-4-dev libpam0g-dev libpam-google-authenticator pkg-config
-      - run: cargo generate-lockfile
+          sudo apt-get install --yes build-essential libclang-dev libgtk-4-dev libpam0g-dev libpam-google-authenticator pkg-config
       - run: cargo build --release --locked
       - name: Build Debian package
         run: |
