@@ -60,21 +60,25 @@ fn config_write_replaces_a_destination_symlink_without_following_it() {
     write_config_file(&config, b"safe config").expect("replace destination symlink");
 
     assert_eq!(std::fs::read(&config).expect("read config"), b"safe config");
-    assert_eq!(std::fs::read(&target).expect("read target"), b"outside data");
-    assert!(!std::fs::symlink_metadata(&config)
-        .expect("read config link metadata")
-        .file_type()
-        .is_symlink());
+    assert_eq!(
+        std::fs::read(&target).expect("read target"),
+        b"outside data"
+    );
+    assert!(
+        !std::fs::symlink_metadata(&config)
+            .expect("read config link metadata")
+            .file_type()
+            .is_symlink()
+    );
 }
 
 #[test]
 fn config_write_uses_another_temp_name_when_a_stale_one_exists() {
     let temp = TestDirectory::new();
     let config = temp.path().join("profiles.json");
-    let stale_temp = temp.path().join(format!(
-        ".profiles.json.{}.0.tmp",
-        std::process::id()
-    ));
+    let stale_temp = temp
+        .path()
+        .join(format!(".profiles.json.{}.0.tmp", std::process::id()));
     std::fs::write(&stale_temp, "stale temp").expect("write stale temp file");
 
     write_config_file(&config, b"safe config").expect("write config after stale temp");
