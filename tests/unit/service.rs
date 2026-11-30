@@ -205,7 +205,7 @@ fn request_reader_enforces_an_absolute_deadline_for_slow_clients() {
         let _ = client.write_all(b"\"action\":\"list\"}\n");
     });
 
-    let reader = DeadlineReader::new(&mut server, Duration::from_millis(50));
+    let reader = DeadlineReader::until(&mut server, Instant::now() + Duration::from_millis(50));
     assert!(read_request(reader).is_err());
     writer.join().expect("finish slow writer");
 }
