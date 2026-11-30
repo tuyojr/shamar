@@ -2,9 +2,7 @@ use super::Peer;
 use shamar::linux;
 use shamar::{CONFIG_PATH, SessionInfo, read_config};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
-use walkdir::WalkDir;
 
 pub(super) fn peer_from_socket(stream: &UnixStream) -> Result<Peer, String> {
     linux::peer_credentials(stream.as_raw_fd())
@@ -119,33 +117,8 @@ pub(super) fn gid_for_name(group_name: &str) -> Result<u32, String> {
 }
 
 pub(super) fn set_tree_owner(path: &str, uid: u32, gid: u32) -> Result<(), String> {
-    let root = std::path::Path::new(path);
-    let metadata = std::fs::symlink_metadata(root).map_err(|error| error.to_string())?;
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err("The profile data folder is missing or unsafe.".to_owned());
-    }
-
-    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o000))
-        .map_err(|error| error.to_string())?;
-
-    for entry in WalkDir::new(root).follow_links(false).contents_first(true) {
-        let entry = entry.map_err(|error| error.to_string())?;
-        let entry_path = entry.path();
-        let metadata = std::fs::symlink_metadata(entry_path).map_err(|error| error.to_string())?;
-        linux::chown_nofollow(entry_path, uid, gid).map_err(|error| error.to_string())?;
-        if metadata.file_type().is_symlink() {
-            continue;
-        }
-        let mode = if metadata.is_dir() { 0o700 } else { 0o600 };
-        std::fs::set_permissions(entry_path, std::fs::Permissions::from_mode(mode))
-            .map_err(|error| error.to_string())?;
-    }
-
-    // WalkDir with contents_first visits the top folder last, so it is opened only after
-    // every child has its new owner and permissions.
-    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))
-        .map_err(|error| error.to_string())?;
-    Ok(())
+    shamar::profile_fs::set_tree_owner(std::path::Path::new(path), uid, gid)
+        .map_err(|error| error.to_string())
 }
 
 pub(super) fn lock_all_profiles() -> Result<(), String> {
