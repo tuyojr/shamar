@@ -1,18 +1,16 @@
 # Shamar
 
-Shamar asks for an authenticator code before opening a protected Chromium profile. It runs on Ubuntu with GNOME and Wayland and uses the Chromium snap, Linux accounts, and PAM.
+Shamar asks for an authenticator code before opening a protected Chromium or Google Chrome profile. It runs on Ubuntu with GNOME and Wayland and uses Linux accounts and PAM.
 
-When Chromium closes, Shamar locks the profile files under a separate Linux account. After five minutes without keyboard or mouse activity, it closes Chromium and locks the files again. Unsaved text in browser pages can be lost.
+When the browser closes, Shamar locks the profile files under a separate Linux account. After five minutes without keyboard or mouse activity, it closes the browser and locks the files again. Unsaved text in browser pages can be lost.
 
 ## Install the release package
 
 Shamar releases an `amd64` Debian package for Ubuntu 26.04. Download the latest `.deb` from this repository's Releases page.
 
-Install Chromium first if it is not already installed:
+Install at least one supported browser first if it is not already installed. Shamar supports the Chromium snap, Flatpak Chromium, and Google Chrome installed from its Debian package. Flatpak Chromium uses the app ID `org.chromium.Chromium`.
 
-```sh
-sudo snap install chromium
-```
+Google Chrome's official Linux download is available from [Google](https://support.google.com/chrome/answer/95346). Flatpak Chromium is available from [Flathub](https://flathub.org/apps/org.chromium.Chromium).
 
 Then install the downloaded file and add your desktop account to the Shamar group:
 
@@ -31,11 +29,10 @@ The package starts the background service. It installs a separate PAM file at `/
 
 ## Build from source
 
-Install the build packages and Chromium snap:
+Install the build packages:
 
 ```sh
 sudo apt install build-essential libgtk-4-dev libpam0g-dev libpam-google-authenticator pkg-config
-sudo snap install chromium
 ```
 
 With Rust and Cargo installed, run:
@@ -55,18 +52,26 @@ Run this from the desktop account that will use the profile. Use a short ID made
 sudo shamar-admin add work "Work"
 ```
 
+If more than one supported browser is installed, choose which one to use for this profile:
+
+```sh
+sudo shamar-admin add work "Work" --browser flatpak
+```
+
+Use `--browser snap` for Chromium snap or `--browser chrome` for Google Chrome. Shamar stores the choice with the profile and always opens it with that browser.
+
 Scan the QR code with Google Authenticator, Microsoft Authenticator, or another app that supports time-based codes. Keep the printed recovery codes somewhere away from this computer. Each profile has its own authenticator setup, and each recovery code works once.
 
 Open Shamar from the app list, choose the profile, and enter its code.
 
 ## Import an existing Chromium profile
 
-Close all Chromium windows first. Shamar copies the source and leaves it in place. A snap profile is usually under `~/snap/chromium/common/chromium`; a non-snap profile is often under `~/.config/chromium`.
+Close all Chromium and Chrome windows first. Shamar copies the source and leaves it in place. Common profile folders are `~/snap/chromium/common/chromium` for the Snap, `~/.var/app/org.chromium.Chromium/config/chromium` for Flatpak, and `~/.config/google-chrome` for Google Chrome.
 
-For example, to copy the `Default` profile from the snap folder:
+For example, to copy the `Default` profile from the Google Chrome folder:
 
 ```sh
-sudo shamar-admin import work /home/your-name/snap/chromium/common/chromium Default
+sudo shamar-admin import work /home/your-name/.config/google-chrome Default
 ```
 
 Replace `/home/your-name` with your Linux home folder. Some sites may ask you to sign in again. Saved passwords may not transfer if they depend on another Linux keyring.
@@ -90,7 +95,7 @@ sudo gpasswd -d "$USER" shamar
 
 Sign out and back in for the group change to take effect. Package removal stops and disables `shamar.service`.
 
-Shamar leaves its profile accounts and data in place. Chromium data stays under `/var/snap/chromium/common/shamar`; settings and authenticator secrets stay under `/etc/shamar`. Back up anything you want to keep before deleting them. Shamar 1.0.0 has no profile deletion command, so run `sudo shamar-admin list` before uninstalling if you plan to remove profiles manually. Remove the `shamar` group only after removing all its members. If no account still uses it, remove the group with `sudo groupdel shamar`.
+Shamar leaves its profile accounts and data in place. Snap profile data stays under `/var/snap/chromium/common/shamar`; Flatpak Chromium and Google Chrome profile data stays under `/var/lib/shamar/profiles`. Settings and authenticator secrets stay under `/etc/shamar`. Back up anything you want to keep before deleting them. Shamar 1.0.0 has no profile deletion command, so run `sudo shamar-admin list` before uninstalling if you plan to remove profiles manually. Remove the `shamar` group only after removing all its members. If no account still uses it, remove the group with `sudo groupdel shamar`.
 
 ## License
 
@@ -98,7 +103,7 @@ Shamar uses the [MIT License](LICENSE). You may use, change, combine, and sell i
 
 ## Limits
 
-- Shamar supports Ubuntu GNOME on Wayland and the Chromium snap.
+- Shamar supports Ubuntu GNOME on Wayland and the Chromium snap, Flatpak Chromium, and Google Chrome `.deb` package.
 - A local administrator can change the setup or read profile files.
 - Only add trusted accounts to the `shamar` group. Group members can reach the service socket; two slow requests from each of two members can occupy all four workers until the two-second read deadlines expire.
 - Closing Chromium after idle time may discard unsaved page text.
