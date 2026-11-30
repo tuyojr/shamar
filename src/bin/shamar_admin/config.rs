@@ -1,5 +1,7 @@
 use shamar::{CONFIG_PATH, Config, read_config};
-use std::os::unix::fs::PermissionsExt;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
 
@@ -28,13 +30,50 @@ pub(super) fn load_or_empty_config() -> Result<Config, String> {
 pub(super) fn write_config(config: &Config) -> Result<(), String> {
     shamar::validate_config(config)?;
     std::fs::create_dir_all("/etc/shamar").map_err(|error| error.to_string())?;
-    let temp_path = "/etc/shamar/profiles.json.tmp";
     let bytes = serde_json::to_vec_pretty(config).map_err(|error| error.to_string())?;
-    std::fs::write(temp_path, bytes).map_err(|error| error.to_string())?;
-    std::fs::set_permissions(temp_path, std::fs::Permissions::from_mode(0o644))
-        .map_err(|error| error.to_string())?;
-    std::fs::rename(temp_path, CONFIG_PATH).map_err(|error| error.to_string())?;
-    Ok(())
+    write_config_file(Path::new(CONFIG_PATH), &bytes)
+}
+
+fn write_config_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "The profile config path is invalid.".to_owned())?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| "The profile config path is invalid.".to_owned())?
+        .to_string_lossy();
+
+    for attempt in 0..16 {
+        let temp_path = parent.join(format!(
+            ".{name}.{}.{}.tmp",
+            std::process::id(),
+            attempt
+        ));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true).mode(0o644);
+        let mut file = match options.open(&temp_path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        };
+
+        let write_result = file
+            .write_all(bytes)
+            .and_then(|()| file.set_permissions(std::fs::Permissions::from_mode(0o644)))
+            .and_then(|()| file.sync_all());
+        drop(file);
+        if let Err(error) = write_result {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(error.to_string());
+        }
+        if let Err(error) = std::fs::rename(&temp_path, path) {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(error.to_string());
+        }
+        return Ok(());
+    }
+
+    Err("Could not create a temporary profile config file.".to_owned())
 }
 
 pub(super) fn group_exists(name: &str) -> Result<bool, String> {
@@ -89,3 +128,7 @@ pub(super) fn desktop_uid() -> Result<u32, String> {
     }
     Ok(uid)
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/admin_config.rs"]
+mod tests;
