@@ -1,5 +1,5 @@
 use super::{
-    copy_profile_tree, copy_regular_file, create_private_directory, is_chromium_process,
+    copy_profile_tree, copy_regular_file, create_private_directory, is_supported_browser_process,
     process_effective_uid, read_process_file, set_private_tree,
 };
 use std::fs::File;
@@ -212,11 +212,11 @@ fn private_tree_does_not_change_permissions_through_a_link() {
 
 #[test]
 fn chromium_process_names_are_matched_without_accepting_similar_names() {
-    assert!(is_chromium_process("chromium"));
-    assert!(is_chromium_process("chrome"));
-    assert!(is_chromium_process("chrome_crashpad"));
-    assert!(!is_chromium_process("my-chromium-helper"));
-    assert!(!is_chromium_process("firefox"));
+    assert!(is_supported_browser_process("chromium"));
+    assert!(is_supported_browser_process("chrome"));
+    assert!(is_supported_browser_process("chrome_crashpad"));
+    assert!(!is_supported_browser_process("my-chromium-helper"));
+    assert!(!is_supported_browser_process("firefox"));
 }
 
 #[test]
