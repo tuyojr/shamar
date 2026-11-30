@@ -65,8 +65,7 @@ fn response_defaults_omitted_optional_fields() {
 
 #[test]
 fn response_rejects_unknown_top_level_and_profile_fields() {
-    let unknown_response_field =
-        r#"{"ok":true,"message":"ok","unexpected":true}"#;
+    let unknown_response_field = r#"{"ok":true,"message":"ok","unexpected":true}"#;
     let unknown_profile_field = r#"{
         "ok":true,
         "message":"ok",
