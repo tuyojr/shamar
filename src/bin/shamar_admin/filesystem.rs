@@ -1,4 +1,6 @@
-use std::os::unix::fs::PermissionsExt;
+use std::fs::{DirBuilder, File};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
 use walkdir::WalkDir;
@@ -51,6 +53,12 @@ pub(super) fn copy_regular_file(source: &Path, destination: &Path) -> Result<(),
     Ok(())
 }
 
+pub(super) fn create_private_directory(path: &Path) -> Result<(), String> {
+    let mut builder = DirBuilder::new();
+    builder.mode(0o700);
+    builder.create(path).map_err(|error| error.to_string())
+}
+
 pub(super) fn set_owner_recursive(path: &Path, owner: &str) -> Result<(), String> {
     let status = Command::new("/usr/bin/chown")
         .arg("--no-dereference")
@@ -88,16 +96,34 @@ pub(super) fn ensure_chromium_closed(target_uid: u32) -> Result<(), String> {
         if name.to_string_lossy().parse::<u32>().is_err() {
             continue;
         }
-        let comm = std::fs::read_to_string(entry.path().join("comm")).unwrap_or_default();
+        let process_directory = match File::open(entry.path()) {
+            Ok(directory) => directory,
+            Err(_) => continue,
+        };
+        let comm = match read_process_file(&process_directory, "comm") {
+            Ok(comm) => comm,
+            Err(_) => continue,
+        };
         if !is_chromium_process(&comm) {
             continue;
         }
-        let status = std::fs::read_to_string(entry.path().join("status")).unwrap_or_default();
+        let status = match read_process_file(&process_directory, "status") {
+            Ok(status) => status,
+            Err(_) => continue,
+        };
         if process_effective_uid(&status) == Some(target_uid) {
             return Err("Close all Chromium windows before importing a profile.".to_owned());
         }
     }
     Ok(())
+}
+
+pub(super) fn read_process_file(
+    process_directory: &File,
+    file_name: &str,
+) -> std::io::Result<String> {
+    let directory_path = format!("/proc/self/fd/{}", process_directory.as_raw_fd());
+    std::fs::read_to_string(Path::new(&directory_path).join(file_name))
 }
 
 fn is_chromium_process(comm: &str) -> bool {
