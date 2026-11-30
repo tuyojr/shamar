@@ -1,7 +1,7 @@
 use super::config::write_config;
 use super::filesystem::{
-    copy_profile_tree, copy_regular_file, ensure_chromium_closed, set_owner_recursive,
-    set_private_tree,
+    copy_profile_tree, copy_regular_file, create_private_directory, ensure_chromium_closed,
+    set_owner_recursive, set_private_tree,
 };
 use shamar::{read_config, valid_id, valid_profile_directory};
 use std::path::Path;
@@ -54,7 +54,7 @@ pub(super) fn import_profile(id: &str, source: &str, profile_dir: &str) -> Resul
     if staging.exists() {
         return Err("An earlier import needs administrator attention before retrying.".to_owned());
     }
-    std::fs::create_dir(&staging).map_err(|error| error.to_string())?;
+    create_private_directory(&staging)?;
     let copy_result = (|| {
         copy_regular_file(&state_file, &staging.join("Local State"))?;
         copy_profile_tree(&source_profile, &staging.join(profile_dir))?;
