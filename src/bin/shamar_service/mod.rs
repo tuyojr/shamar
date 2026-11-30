@@ -8,7 +8,6 @@ mod system;
 use shamar::linux::PeerCredentials;
 
 type Peer = PeerCredentials;
-const CHROMIUM_PATH: &str = "/snap/bin/chromium";
 const SETPRIV_PATH: &str = "/usr/bin/setpriv";
 
 pub(super) fn run() {
