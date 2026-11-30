@@ -17,10 +17,7 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 fn peer(uid: u32) -> Peer {
-    Peer {
-        uid,
-        gid: uid,
-    }
+    Peer { uid, gid: uid }
 }
 
 fn active_session(uid: u32) -> Arc<ActiveSession> {
@@ -188,11 +185,13 @@ fn a_user_can_request_a_profile_lock_without_waiting_for_its_close() {
 
     assert!(response.ok);
     assert!(!response.locked);
-    assert!(state
-        .active
-        .lock()
-        .expect("lock active sessions")
-        .contains_key("work"));
+    assert!(
+        state
+            .active
+            .lock()
+            .expect("lock active sessions")
+            .contains_key("work")
+    );
     assert!(session.lock_requested.load(Ordering::Acquire));
 }
 
