@@ -1,0 +1,2 @@
+auth required pam_google_authenticator.so secret=/etc/shamar/secrets/${USER}.google_authenticator user=root
+account required pam_permit.so
