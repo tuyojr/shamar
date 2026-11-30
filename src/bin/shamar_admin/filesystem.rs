@@ -81,7 +81,7 @@ pub(super) fn set_private_tree(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn ensure_chromium_closed() -> Result<(), String> {
+pub(super) fn ensure_chromium_closed(target_uid: u32) -> Result<(), String> {
     let entries = std::fs::read_dir("/proc").map_err(|error| error.to_string())?;
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -89,12 +89,29 @@ pub(super) fn ensure_chromium_closed() -> Result<(), String> {
             continue;
         }
         let comm = std::fs::read_to_string(entry.path().join("comm")).unwrap_or_default();
-        let comm = comm.trim().to_ascii_lowercase();
-        if comm.contains("chromium") || comm == "chrome" || comm == "chrome_crashpad" {
+        if !is_chromium_process(&comm) {
+            continue;
+        }
+        let status = std::fs::read_to_string(entry.path().join("status")).unwrap_or_default();
+        if process_effective_uid(&status) == Some(target_uid) {
             return Err("Close all Chromium windows before importing a profile.".to_owned());
         }
     }
     Ok(())
+}
+
+fn is_chromium_process(comm: &str) -> bool {
+    let comm = comm.trim().to_ascii_lowercase();
+    comm.starts_with("chromium") || comm == "chrome" || comm == "chrome_crashpad"
+}
+
+fn process_effective_uid(status: &str) -> Option<u32> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
 }
 
 #[cfg(test)]
