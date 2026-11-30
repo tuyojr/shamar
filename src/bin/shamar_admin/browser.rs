@@ -10,16 +10,13 @@ use std::process::{Command, Stdio};
 const SNAP_COMMON: &str = "/var/snap/chromium/common";
 
 pub(super) fn select_browser(requested: Option<Browser>) -> Result<Browser, String> {
-    let username = std::env::var("SUDO_USER").map_err(|_| {
-        "Run this command with sudo from the desktop account that will use it.".to_owned()
-    })?;
     let installed = [
         Browser::ChromiumSnap,
         Browser::ChromiumFlatpak,
         Browser::GoogleChromeDeb,
     ]
     .into_iter()
-    .filter(|browser| browser_installed(*browser, &username))
+    .filter(|browser| browser_installed(*browser))
     .collect::<Vec<_>>();
     choose_browser(requested, &installed)
 }
@@ -29,38 +26,34 @@ fn choose_browser(requested: Option<Browser>, installed: &[Browser]) -> Result<B
         if installed.contains(&browser) {
             return Ok(browser);
         }
-        return Err(format!(
-            "{} is not installed for this desktop account.",
-            browser.display_name()
-        ));
+        return Err(match browser {
+            Browser::ChromiumFlatpak => "Flatpak Chromium is not installed system-wide.".to_owned(),
+            _ => format!("{} is not installed.", browser.display_name()),
+        });
     }
     match installed {
         [browser] => Ok(*browser),
-        [] => Err("Install Chromium snap, Flatpak Chromium, or Google Chrome before adding a profile.".to_owned()),
+        [] => Err("Install Chromium snap, system Flatpak Chromium, or Google Chrome before adding a profile.".to_owned()),
         _ => Err("More than one supported browser is installed. Add --browser snap, --browser flatpak, or --browser chrome.".to_owned()),
     }
 }
 
-fn browser_installed(browser: Browser, username: &str) -> bool {
+fn browser_installed(browser: Browser) -> bool {
     match browser {
         Browser::ChromiumSnap => is_executable(SNAP_CHROMIUM_PATH),
         Browser::GoogleChromeDeb => is_executable(GOOGLE_CHROME_PATH),
-        Browser::ChromiumFlatpak => Command::new("/usr/sbin/runuser")
-            .args([
-                "--login",
-                "--user",
-                username,
-                "--",
-                FLATPAK_PATH,
-                "info",
-                FLATPAK_APP_ID,
-            ])
+        Browser::ChromiumFlatpak => Command::new(FLATPAK_PATH)
+            .args(flatpak_info_args())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|status| status.success()),
     }
+}
+
+fn flatpak_info_args() -> [&'static str; 3] {
+    ["info", "--system", FLATPAK_APP_ID]
 }
 
 fn is_executable(path: &str) -> bool {
