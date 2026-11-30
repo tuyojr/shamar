@@ -77,26 +77,7 @@ pub(super) fn lock_profile_request(profile_id: &str, peer: Peer, state: &Service
         return Response::error("This desktop account did not open that profile.");
     }
     session.lock_requested.store(true, Ordering::Release);
-    for _ in 0..60 {
-        thread::sleep(Duration::from_millis(100));
-        if !state
-            .active
-            .lock()
-            .map(|active| active.contains_key(profile_id))
-            .unwrap_or(true)
-        {
-            return Response {
-                locked: true,
-                ..Response::success("Profile locked.")
-            };
-        }
-    }
-    Response {
-        ok: false,
-        message: "The profile is still closing. Shamar will keep trying to lock it.".to_owned(),
-        profiles: Vec::new(),
-        locked: false,
-    }
+    Response::success("Profile is closing.")
 }
 
 pub(super) fn supervise_session(
