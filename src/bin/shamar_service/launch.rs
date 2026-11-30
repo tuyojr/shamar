@@ -123,6 +123,7 @@ fn append_browser_args(command: &mut Command, profile: &Profile) {
             command
                 .arg(FLATPAK_PATH)
                 .arg("run")
+                .arg("--system")
                 .arg(format!("--filesystem={}", profile.data_dir))
                 .arg(FLATPAK_APP_ID);
         }
