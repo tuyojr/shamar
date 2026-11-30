@@ -1,7 +1,7 @@
 use super::config::write_config;
 use super::filesystem::{
     copy_profile_tree, copy_regular_file, create_private_directory, ensure_browser_closed,
-    set_owner_recursive, set_private_tree,
+    set_owner_recursive,
 };
 use shamar::{read_config, valid_id, valid_profile_directory};
 use std::path::Path;
@@ -17,6 +17,12 @@ pub(super) fn import_profile(id: &str, source: &str, profile_dir: &str) -> Resul
         .find(|profile| profile.id == id)
         .ok_or_else(|| "That Shamar profile does not exist.".to_owned())?;
     ensure_browser_closed(profile.desktop_uid)?;
+    let destination = Path::new(&profile.data_dir);
+    let home = destination
+        .parent()
+        .ok_or_else(|| "The protected profile folder is invalid.".to_owned())?;
+    shamar::profile_fs::set_directory_owner(home, 0, 0, 0o711)
+        .map_err(|error| format!("Could not secure the profile folder: {error}"))?;
 
     let source_root = Path::new(source)
         .canonicalize()
@@ -41,7 +47,6 @@ pub(super) fn import_profile(id: &str, source: &str, profile_dir: &str) -> Resul
         return Err("The selected folder does not look like Chromium data.".to_owned());
     }
 
-    let destination = Path::new(&profile.data_dir);
     if std::fs::read_dir(destination)
         .map_err(|error| error.to_string())?
         .next()
@@ -58,8 +63,7 @@ pub(super) fn import_profile(id: &str, source: &str, profile_dir: &str) -> Resul
     let copy_result = (|| {
         copy_regular_file(&state_file, &staging.join("Local State"))?;
         copy_profile_tree(&source_profile, &staging.join(profile_dir))?;
-        set_owner_recursive(&staging, &profile.pam_user)?;
-        set_private_tree(&staging)
+        set_owner_recursive(&staging, &profile.pam_user)
     })();
     if let Err(error) = copy_result {
         let _ = std::fs::remove_dir_all(&staging);
@@ -72,7 +76,6 @@ pub(super) fn import_profile(id: &str, source: &str, profile_dir: &str) -> Resul
     if let Err(error) = std::fs::rename(&staging, destination) {
         let _ = std::fs::create_dir(destination);
         let _ = set_owner_recursive(destination, &profile.pam_user);
-        let _ = set_private_tree(destination);
         let _ = std::fs::remove_dir_all(&staging);
         return Err(error.to_string());
     }
