@@ -1,5 +1,6 @@
 #![deny(unsafe_code)]
 
+pub mod browser;
 pub mod config;
 #[allow(unsafe_code)]
 pub mod linux;
@@ -8,6 +9,7 @@ pub mod profile_fs;
 pub mod protocol;
 pub mod validation;
 
+pub use browser::Browser;
 pub use config::{
     CONFIG_PATH, Config, MAX_PROFILES, PROFILE_ROOT, Profile, parse_config, read_config,
     validate_config,
