@@ -12,7 +12,12 @@ pub(super) fn list_profiles() -> Result<(), String> {
         return Ok(());
     }
     for profile in config.profiles {
-        println!("{}\t{}", profile.id, profile.name);
+        println!(
+            "{}\t{}\t{}",
+            profile.id,
+            profile.name,
+            profile.browser.display_name()
+        );
     }
     Ok(())
 }
