@@ -1,4 +1,4 @@
-use super::choose_browser;
+use super::{choose_browser, flatpak_info_args};
 use shamar::Browser;
 
 #[test]
@@ -31,6 +31,11 @@ fn explicit_choice_must_be_installed() {
         Ok(Browser::GoogleChromeDeb)
     );
     assert!(choose_browser(Some(Browser::ChromiumSnap), &[Browser::ChromiumFlatpak]).is_err());
+    assert!(
+        choose_browser(Some(Browser::ChromiumFlatpak), &[])
+            .expect_err("system Flatpak is not installed")
+            .contains("system-wide")
+    );
 }
 
 #[test]
@@ -38,4 +43,12 @@ fn no_installed_browser_returns_a_setup_message() {
     let error = choose_browser(None, &[]).expect_err("no browser is installed");
 
     assert!(error.contains("Install Chromium snap"));
+}
+
+#[test]
+fn flatpak_detection_checks_the_system_installation() {
+    assert_eq!(
+        flatpak_info_args(),
+        ["info", "--system", "org.chromium.Chromium"]
+    );
 }
