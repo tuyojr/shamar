@@ -7,6 +7,7 @@ use super::session::{
 };
 use super::system::{group_ids_for_user, validate_session};
 use pam_client::ConversationHandler;
+use shamar::Browser;
 use shamar::{IDLE_LIMIT_MS, MAX_IPC_BYTES, Profile, Request, Response, SessionInfo};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Write};
@@ -228,6 +229,7 @@ fn profile_owner_is_checked_before_reserving_the_profile() {
         name: "Work".to_owned(),
         pam_user: "shamar-work".to_owned(),
         desktop_uid: 1000,
+        browser: Browser::ChromiumSnap,
         data_dir: "/var/snap/chromium/common/shamar/profiles/work/data".to_owned(),
         profile_dir: "Default".to_owned(),
     };
