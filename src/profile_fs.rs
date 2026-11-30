@@ -1,0 +1,250 @@
+use std::ffi::{CStr, CString};
+use std::fs::{self, File};
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path};
+
+const MAX_PROFILE_TREE_DEPTH: usize = 64;
+
+struct DirectoryFrame {
+    directory: File,
+    entries: fs::ReadDir,
+    depth: usize,
+}
+
+/// Changes ownership and permissions without resolving entries through mutable paths.
+///
+/// Directories are made non-writable before their entries are read. Symlinks and files with
+/// multiple hard links are left alone so this operation cannot change an object outside the tree.
+pub fn set_tree_owner(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
+    let root = open_absolute_directory(path)?;
+    let result = root
+        .try_clone()
+        .and_then(|tree| update_tree(tree, uid, gid));
+    if result.is_err() {
+        let _ = set_mode(&root, 0);
+    }
+    result
+}
+
+fn open_absolute_directory(path: &Path) -> io::Result<File> {
+    if !path.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "profile path must be absolute",
+        ));
+    }
+
+    let mut directory = open_root_directory()?;
+    for component in path.components() {
+        match component {
+            Component::RootDir => {}
+            Component::Normal(name) => {
+                let name = c_string(name.as_bytes())?;
+                directory = open_directory_at(directory.as_raw_fd(), &name)?;
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "profile path contains an invalid component",
+                ));
+            }
+        }
+    }
+
+    if !directory.metadata()?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "profile root is not a directory",
+        ));
+    }
+    Ok(directory)
+}
+
+fn open_root_directory() -> io::Result<File> {
+    // SAFETY: the path is a static NUL-terminated string and open returns a new descriptor.
+    let fd = unsafe {
+        libc::open(
+            c"/".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    file_from_fd(fd)
+}
+
+fn open_directory_at(parent_fd: i32, name: &CStr) -> io::Result<File> {
+    // SAFETY: `parent_fd` is held by a live File and `name` is NUL-terminated.
+    let fd = unsafe {
+        libc::openat(
+            parent_fd,
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )
+    };
+    file_from_fd(fd)
+}
+
+fn open_regular_file_at(parent_fd: i32, name: &CStr) -> io::Result<File> {
+    // SAFETY: `parent_fd` is held by a live File and `name` is NUL-terminated.
+    let fd = unsafe {
+        libc::openat(
+            parent_fd,
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+        )
+    };
+    file_from_fd(fd)
+}
+
+fn file_from_fd(fd: i32) -> io::Result<File> {
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` was returned by open/openat and ownership is transferred to File.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+fn update_tree(root: File, uid: u32, gid: u32) -> io::Result<()> {
+    let mut stack = Vec::with_capacity(MAX_PROFILE_TREE_DEPTH + 1);
+    stack.push(open_directory_frame(root, 0)?);
+
+    while !stack.is_empty() {
+        let next_entry = match stack.last_mut() {
+            Some(frame) => frame.entries.next(),
+            None => None,
+        };
+
+        let Some(entry) = next_entry else {
+            if let Some(frame) = stack.pop() {
+                set_owner(&frame.directory, uid, gid)?;
+                set_mode(&frame.directory, 0o700)?;
+            }
+            continue;
+        };
+
+        let entry = entry?;
+        let name = c_string(entry.file_name().as_bytes())?;
+        let (parent_fd, depth) = stack
+            .last()
+            .map(|frame| (frame.directory.as_raw_fd(), frame.depth))
+            .ok_or_else(|| io::Error::other("profile traversal lost its root folder"))?;
+        let metadata = metadata_at(parent_fd, &name)?;
+        let kind = metadata.st_mode & libc::S_IFMT;
+
+        if kind == libc::S_IFLNK {
+            continue;
+        }
+        if kind == libc::S_IFDIR {
+            if depth >= MAX_PROFILE_TREE_DEPTH {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "profile folder nesting is too deep",
+                ));
+            }
+            let child = open_directory_at(parent_fd, &name)?;
+            if !matches_entry(&metadata, &child.metadata()?) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "profile directory changed during ownership update",
+                ));
+            }
+            stack.push(open_directory_frame(child, depth + 1)?);
+            continue;
+        }
+        if kind != libc::S_IFREG {
+            continue;
+        }
+
+        let file = open_regular_file_at(parent_fd, &name)?;
+        let file_metadata = file.metadata()?;
+        if !matches_entry(&metadata, &file_metadata) || file_metadata.nlink() > 1 {
+            continue;
+        }
+        update_regular_file(&file, uid, gid)?;
+    }
+
+    Ok(())
+}
+
+fn open_directory_frame(directory: File, depth: usize) -> io::Result<DirectoryFrame> {
+    set_mode(&directory, frozen_directory_mode())?;
+    let entries = fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd()))?;
+    Ok(DirectoryFrame {
+        directory,
+        entries,
+        depth,
+    })
+}
+
+fn update_regular_file(file: &File, uid: u32, gid: u32) -> io::Result<()> {
+    let original = file.metadata()?;
+    if original.nlink() > 1 {
+        return Ok(());
+    }
+
+    set_owner(file, uid, gid)?;
+    if file.metadata()?.nlink() > 1 {
+        set_owner(file, original.uid(), original.gid())?;
+        set_mode(file, original.mode() & 0o7777)?;
+        return Ok(());
+    }
+    set_mode(file, 0o600)
+}
+
+fn matches_entry(expected: &libc::stat, actual: &fs::Metadata) -> bool {
+    expected.st_dev == actual.dev() && expected.st_ino == actual.ino()
+}
+
+fn metadata_at(directory_fd: i32, name: &CStr) -> io::Result<libc::stat> {
+    let mut metadata = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: pointers are valid, writable, and sized for `libc::stat`; the flag prevents
+    // following a symbolic link in the final path component.
+    let result = unsafe {
+        libc::fstatat(
+            directory_fd,
+            name.as_ptr(),
+            metadata.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fstatat initialized the structure after returning success.
+    Ok(unsafe { metadata.assume_init() })
+}
+
+fn set_owner(file: &File, uid: u32, gid: u32) -> io::Result<()> {
+    // SAFETY: `file` owns a live descriptor; IDs are scalar values from validated system records.
+    let result = unsafe { libc::fchown(file.as_raw_fd(), uid, gid) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn set_mode(file: &File, mode: u32) -> io::Result<()> {
+    // SAFETY: `file` owns a live descriptor and mode contains only permission bits.
+    let result = unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn frozen_directory_mode() -> u32 {
+    if crate::linux::effective_uid() == 0 {
+        0
+    } else {
+        0o500
+    }
+}
+
+fn c_string(value: &[u8]) -> io::Result<CString> {
+    CString::new(value)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains a NUL byte"))
+}
