@@ -13,12 +13,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zeroize::{Zeroize, Zeroizing};
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub(super) fn handle_connection(mut stream: UnixStream, state: Arc<ServiceState>) {
+pub(super) fn handle_connection(
+    mut stream: UnixStream,
+    deadline: Instant,
+    state: Arc<ServiceState>,
+) {
     let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
     let reply = match peer_from_socket(&stream) {
-        Ok(peer) => match read_request(DeadlineReader::new(&mut stream, REQUEST_TIMEOUT)) {
+        Ok(peer) => match read_request(DeadlineReader::until(&mut stream, deadline)) {
             Ok(request) => handle_request(request, peer, &state),
             Err(message) => Response::error(message),
         },
@@ -87,7 +91,7 @@ fn unlock_profile(
         Ok(profile) => profile,
         Err(message) => return Response::error(message),
     };
-    if let Err(message) = reserve_profile(&profile_id, state) {
+    if let Err(message) = reserve_profile(&profile, peer, state) {
         return Response::error(message);
     }
 
@@ -105,7 +109,14 @@ fn find_profile(profile_id: &str) -> Result<shamar::Profile, String> {
         .ok_or_else(|| "That profile is not set up.".to_owned())
 }
 
-fn reserve_profile(profile_id: &str, state: &ServiceState) -> Result<(), String> {
+pub(super) fn reserve_profile(
+    profile: &shamar::Profile,
+    peer: Peer,
+    state: &ServiceState,
+) -> Result<(), String> {
+    if profile.desktop_uid != peer.uid {
+        return Err("That profile belongs to a different desktop account.".to_owned());
+    }
     let mut busy = state
         .busy
         .lock()
@@ -114,10 +125,10 @@ fn reserve_profile(profile_id: &str, state: &ServiceState) -> Result<(), String>
         .active
         .lock()
         .map_err(|_| "Shamar could not open the profile.".to_owned())?;
-    if active.contains_key(profile_id) || busy.contains(profile_id) {
+    if active.contains_key(&profile.id) || busy.contains(&profile.id) {
         return Err("That profile is already open.".to_owned());
     }
-    busy.insert(profile_id.to_owned());
+    busy.insert(profile.id.clone());
     Ok(())
 }
 
@@ -156,10 +167,11 @@ pub(super) struct DeadlineReader<'a> {
 
 impl<'a> DeadlineReader<'a> {
     pub(super) fn new(stream: &'a mut UnixStream, timeout: Duration) -> Self {
-        Self {
-            stream,
-            deadline: Instant::now() + timeout,
-        }
+        Self::until(stream, Instant::now() + timeout)
+    }
+
+    pub(super) fn until(stream: &'a mut UnixStream, deadline: Instant) -> Self {
+        Self { stream, deadline }
     }
 }
 
