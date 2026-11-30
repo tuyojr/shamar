@@ -3,6 +3,8 @@
 pub mod config;
 #[allow(unsafe_code)]
 pub mod linux;
+#[allow(unsafe_code)]
+pub mod profile_fs;
 pub mod protocol;
 pub mod validation;
 
