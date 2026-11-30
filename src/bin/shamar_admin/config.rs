@@ -44,11 +44,7 @@ fn write_config_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .to_string_lossy();
 
     for attempt in 0..16 {
-        let temp_path = parent.join(format!(
-            ".{name}.{}.{}.tmp",
-            std::process::id(),
-            attempt
-        ));
+        let temp_path = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), attempt));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true).mode(0o644);
         let mut file = match options.open(&temp_path) {
