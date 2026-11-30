@@ -166,10 +166,6 @@ pub(super) struct DeadlineReader<'a> {
 }
 
 impl<'a> DeadlineReader<'a> {
-    pub(super) fn new(stream: &'a mut UnixStream, timeout: Duration) -> Self {
-        Self::until(stream, Instant::now() + timeout)
-    }
-
     pub(super) fn until(stream: &'a mut UnixStream, deadline: Instant) -> Self {
         Self { stream, deadline }
     }
