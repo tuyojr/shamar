@@ -10,14 +10,13 @@ pub(super) fn import_profile(id: &str, source: &str, profile_dir: &str) -> Resul
     if !valid_id(id) || !valid_profile_directory(profile_dir) {
         return Err("The profile ID or Chromium profile name is not valid.".to_owned());
     }
-    ensure_chromium_closed()?;
-
     let mut config = read_config()?;
     let profile = config
         .profiles
         .iter_mut()
         .find(|profile| profile.id == id)
         .ok_or_else(|| "That Shamar profile does not exist.".to_owned())?;
+    ensure_chromium_closed(profile.desktop_uid)?;
 
     let source_root = Path::new(source)
         .canonicalize()
