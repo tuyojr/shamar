@@ -10,6 +10,12 @@ Shamar releases an `amd64` Debian package for Ubuntu 26.04. Download the latest 
 
 Install at least one supported browser first if it is not already installed. Shamar supports the Chromium snap, Flatpak Chromium, and Google Chrome installed from its Debian package. Flatpak Chromium uses the app ID `org.chromium.Chromium`.
 
+Install Flatpak Chromium for all accounts so Shamar's protected Linux account can use it:
+
+```sh
+sudo flatpak install --system flathub org.chromium.Chromium
+```
+
 Google Chrome's official Linux download is available from [Google](https://support.google.com/chrome/answer/95346). Flatpak Chromium is available from [Flathub](https://flathub.org/apps/org.chromium.Chromium).
 
 Then install the downloaded file and add your desktop account to the Shamar group:
@@ -18,6 +24,8 @@ Then install the downloaded file and add your desktop account to the Shamar grou
 sudo apt install ./shamar_1.0.0+*_amd64.deb
 sudo usermod -aG shamar "$USER"
 ```
+
+If apt prints an `_apt` unsandboxed notice because the package is in your private Downloads folder, move the `.deb` to `/tmp` and install it from there. If apt prints `/usr/bin/apt_hook_ubuntu_virt: not found`, that message comes from a broken APT hook on the computer, not from Shamar.
 
 Sign out and back in, then create Shamar's folders:
 
