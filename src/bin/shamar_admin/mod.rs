@@ -1,3 +1,4 @@
+mod browser;
 mod config;
 mod filesystem;
 mod import;
@@ -7,10 +8,16 @@ pub(super) fn run() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let result = match args.first().map(String::as_str) {
         Some("init") if args.len() == 1 => setup::init(),
-        Some("add") if args.len() == 3 => setup::add_profile(&args[1], &args[2]),
+        Some("add") if args.len() == 3 => setup::add_profile(&args[1], &args[2], None),
+        Some("add") if args.len() == 5 && args[3] == "--browser" => {
+            match shamar::Browser::from_cli_name(&args[4]) {
+                Some(browser) => setup::add_profile(&args[1], &args[2], Some(browser)),
+                None => Err("Choose snap, flatpak, or chrome for --browser.".to_owned()),
+            }
+        }
         Some("import") if args.len() == 4 => import::import_profile(&args[1], &args[2], &args[3]),
         Some("list") if args.len() == 1 => config::list_profiles(),
-        _ => Err("Usage: shamar-admin init | add <id> <name> | import <id> <user-data-dir> <profile-dir> | list".to_owned()),
+        _ => Err("Usage: shamar-admin init | add <id> <name> [--browser snap|flatpak|chrome] | import <id> <user-data-dir> <profile-dir> | list".to_owned()),
     };
 
     if let Err(message) = result {
