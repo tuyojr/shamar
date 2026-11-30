@@ -7,6 +7,7 @@ pub const SOCKET_PATH: &str = "/run/shamar/control.sock";
 pub const MAX_IPC_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProfileSummary {
     pub id: String,
     pub name: String,
@@ -55,6 +56,7 @@ impl SessionInfo {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Response {
     pub ok: bool,
     pub message: String,
