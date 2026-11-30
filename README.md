@@ -79,9 +79,18 @@ Pull requests to `main` check Rust formatting, shell scripts, and workflow files
 
 To require the checks before merging, protect `main` in GitHub settings, require pull requests, and require the `CI / check` status.
 
-## Remove Shamar
+## Uninstall
 
-Run `sudo apt remove shamar` to remove the package. Profile data and settings created by Shamar stay in place. Review `/var/snap/chromium/common/shamar` and `/etc/shamar` before removing any remaining files.
+Remove Shamar and its PAM file:
+
+```sh
+sudo apt purge shamar
+sudo gpasswd -d "$USER" shamar
+```
+
+Sign out and back in for the group change to take effect. Package removal stops and disables `shamar.service`.
+
+Shamar leaves its profile accounts and data in place. Chromium data stays under `/var/snap/chromium/common/shamar`; settings and authenticator secrets stay under `/etc/shamar`. Back up anything you want to keep before deleting them. Shamar 1.0.0 has no profile deletion command, so run `sudo shamar-admin list` before uninstalling if you plan to remove profiles manually. Remove the `shamar` group only after removing all its members. If no account still uses it, remove the group with `sudo groupdel shamar`.
 
 ## License
 
