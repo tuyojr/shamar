@@ -4,6 +4,7 @@ use super::request::{read_ready_request, read_request, reserve_profile};
 use super::server::{ConnectionLimiter, pending_queue_has_room};
 use super::session::{
     ActiveSession, ServiceState, heartbeat, lock_profile_request, session_should_lock,
+    terminate_child_group,
 };
 use super::system::{group_ids_for_user, validate_session};
 use pam_client::ConversationHandler;
@@ -12,6 +13,8 @@ use shamar::{IDLE_LIMIT_MS, MAX_IPC_BYTES, Profile, Request, Response, SessionIn
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Write};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -40,6 +43,18 @@ fn state_with_session(id: &str, session: Arc<ActiveSession>) -> ServiceState {
 
 fn read_request_bytes(bytes: &[u8]) -> Result<Request, String> {
     read_request(Cursor::new(bytes))
+}
+
+#[test]
+fn child_group_termination_waits_for_background_processes() {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "sleep 30 & wait"]).process_group(0);
+    let child = command.spawn().expect("start a process group");
+    let group = child.id() as i32;
+
+    terminate_child_group(child).expect("stop all processes in the group");
+
+    assert!(!shamar::linux::process_group_exists(group).expect("check process group"));
 }
 
 #[test]
