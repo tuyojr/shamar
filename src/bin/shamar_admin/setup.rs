@@ -4,11 +4,14 @@ use super::config::{
 };
 use super::filesystem::set_owner_recursive;
 use shamar::{Browser, CONFIG_PATH, Config, Profile, valid_id, valid_profile_name};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const SECRET_DIR: &str = "/etc/shamar/secrets";
+const REMOVED_OWNER_DIR: &str = "/etc/shamar/removed-profiles";
 
 struct ProfileSetupCleanup {
     pam_user: String,
@@ -69,6 +72,8 @@ pub(super) fn init() -> Result<(), String> {
     if !group_exists("shamar")? {
         run("/usr/sbin/groupadd", &["--system", "shamar"])?;
     }
+    let _profile_lock = shamar::config_lock::ProfileOperationLock::exclusive()
+        .map_err(|_| "Could not coordinate Shamar setup safely.".to_owned())?;
     for path in ["/etc/shamar", SECRET_DIR] {
         std::fs::create_dir_all(path).map_err(|error| error.to_string())?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o750))
@@ -95,15 +100,19 @@ pub(super) fn add_profile(
     if !valid_profile_name(name) {
         return Err("Choose a profile name under 80 characters.".to_owned());
     }
-    let mut config = load_or_empty_config()?;
-    if config.profiles.iter().any(|profile| profile.id == id) {
-        return Err("That profile ID is already in use.".to_owned());
-    }
-    if config.profiles.len() >= shamar::MAX_PROFILES {
-        return Err(format!(
-            "Shamar supports up to {} profiles.",
-            shamar::MAX_PROFILES
-        ));
+    {
+        let _profile_lock = shamar::config_lock::ProfileOperationLock::shared()
+            .map_err(|_| "Could not check profile settings safely.".to_owned())?;
+        let config = load_or_empty_config()?;
+        if config.profiles.iter().any(|profile| profile.id == id) {
+            return Err("That profile ID is already in use.".to_owned());
+        }
+        if config.profiles.len() >= shamar::MAX_PROFILES {
+            return Err(format!(
+                "Shamar supports up to {} profiles.",
+                shamar::MAX_PROFILES
+            ));
+        }
     }
 
     let desktop_uid = desktop_uid()?;
@@ -127,7 +136,7 @@ pub(super) fn add_profile(
                 .to_owned(),
         );
     }
-    let reuse_data = validate_saved_profile_data(&home, &data_dir)?;
+    let reuse_data = validate_saved_profile_data(&home, &data_dir, id, desktop_uid)?;
     run(
         "/usr/sbin/useradd",
         &[
@@ -191,6 +200,18 @@ pub(super) fn add_profile(
         },
     )?;
 
+    let _profile_lock = shamar::config_lock::ProfileOperationLock::exclusive()
+        .map_err(|_| "Could not save profile settings safely.".to_owned())?;
+    let mut config = load_or_empty_config()?;
+    if config.profiles.iter().any(|profile| profile.id == id) {
+        return Err("That profile ID is already in use.".to_owned());
+    }
+    if config.profiles.len() >= shamar::MAX_PROFILES {
+        return Err(format!(
+            "Shamar supports up to {} profiles.",
+            shamar::MAX_PROFILES
+        ));
+    }
     config.profiles.push(Profile {
         id: id.to_owned(),
         name: name.trim().to_owned(),
@@ -205,6 +226,9 @@ pub(super) fn add_profile(
     });
     write_config(&config).map_err(|error| format!("Could not save profile settings: {error}"))?;
     cleanup.committed = true;
+    if let Err(error) = remove_saved_owner(id) {
+        eprintln!("shamar-admin: could not clear the saved profile owner record: {error}");
+    }
     println!("Profile added. Scan the Shamar QR code with your authenticator app.");
     println!("Keep the one-time recovery codes somewhere away from this computer.");
     Ok(())
@@ -242,9 +266,14 @@ pub(super) fn remove_profile(id: &str) -> Result<(), String> {
     if !valid_id(id) {
         return Err("Use a short ID with lowercase letters, numbers, and hyphens.".to_owned());
     }
+    let _profile_lock = shamar::config_lock::ProfileOperationLock::exclusive()
+        .map_err(|_| "Could not coordinate profile removal safely.".to_owned())?;
     let mut config = load_or_empty_config()?;
     let profile = take_profile(&mut config, id)?;
-    super::filesystem::ensure_browser_closed(profile.desktop_uid)?;
+    super::filesystem::ensure_profile_browser_closed(
+        profile.desktop_uid,
+        Path::new(&profile.data_dir),
+    )?;
 
     let data_dir = Path::new(&profile.data_dir);
     shamar::profile_fs::set_tree_owner(data_dir, 0, 0).map_err(|error| {
@@ -258,6 +287,7 @@ pub(super) fn remove_profile(id: &str) -> Result<(), String> {
         .ok_or_else(|| "The profile folder is invalid.".to_owned())?;
     shamar::profile_fs::set_directory_owner(home, 0, 0, 0o711)
         .map_err(|error| format!("Could not lock profile folder {}: {error}", home.display()))?;
+    write_saved_owner(id, profile.desktop_uid)?;
 
     let secret_path = PathBuf::from(format!(
         "{SECRET_DIR}/{}.google_authenticator",
@@ -290,7 +320,12 @@ fn take_profile(config: &mut Config, id: &str) -> Result<Profile, String> {
     Ok(config.profiles.remove(index))
 }
 
-fn validate_saved_profile_data(home: &Path, data_dir: &Path) -> Result<bool, String> {
+fn validate_saved_profile_data(
+    home: &Path,
+    data_dir: &Path,
+    id: &str,
+    desktop_uid: u32,
+) -> Result<bool, String> {
     let home_exists = path_exists(home)?;
     let data_exists = path_exists(data_dir)?;
     if !home_exists && !data_exists {
@@ -312,7 +347,108 @@ fn validate_saved_profile_data(home: &Path, data_dir: &Path) -> Result<bool, Str
                 .to_owned(),
         );
     }
+    let saved_uid = read_saved_owner(id)?
+        .ok_or_else(|| {
+            "Saved profile data has no owner record. Ask an administrator to check Shamar."
+                .to_owned()
+        })?;
+    if !saved_owner_matches(saved_uid, desktop_uid) {
+        return Err(saved_owner_mismatch().to_owned());
+    }
     Ok(true)
+}
+
+fn saved_owner_path(id: &str) -> PathBuf {
+    Path::new(REMOVED_OWNER_DIR).join(format!("{id}.uid"))
+}
+
+fn read_saved_owner(id: &str) -> Result<Option<u32>, String> {
+    let directory = Path::new(REMOVED_OWNER_DIR);
+    let metadata = match std::fs::symlink_metadata(directory) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Could not check saved profile owners: {error}")),
+    };
+    if !metadata.file_type().is_dir() || metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
+        return Err("Saved profile owner folder is not safely owned.".to_owned());
+    }
+    let path = saved_owner_path(id);
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Could not check saved profile owner: {error}")),
+    };
+    if !metadata.file_type().is_file()
+        || metadata.uid() != 0
+        || metadata.nlink() != 1
+        || metadata.mode() & 0o077 != 0
+    {
+        return Err("Saved profile owner record is not safely owned.".to_owned());
+    }
+    let owner = std::fs::read_to_string(path)
+        .map_err(|error| format!("Could not read saved profile owner: {error}"))?;
+    owner
+        .trim()
+        .parse::<u32>()
+        .map(Some)
+        .map_err(|_| "Saved profile owner record is invalid.".to_owned())
+}
+
+fn write_saved_owner(id: &str, uid: u32) -> Result<(), String> {
+    ensure_saved_owner_directory()?;
+    let path = saved_owner_path(id);
+    let existing = read_saved_owner(id)?;
+    let mut options = OpenOptions::new();
+    options
+        .write(true)
+        .create(existing.is_none())
+        .truncate(existing.is_some())
+        .mode(0o600)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    let mut file = options
+        .open(path)
+        .map_err(|error| format!("Could not write saved profile owner: {error}"))?;
+    writeln!(file, "{uid}")
+        .and_then(|()| file.sync_all())
+        .map_err(|error| format!("Could not save profile owner: {error}"))
+}
+
+fn ensure_saved_owner_directory() -> Result<(), String> {
+    let path = Path::new(REMOVED_OWNER_DIR);
+    match std::fs::create_dir(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => {
+            return Err(format!("Could not create saved profile owner folder: {error}"));
+        }
+    }
+    let metadata = std::fs::symlink_metadata(path)
+        .map_err(|error| format!("Could not check saved profile owner folder: {error}"))?;
+    if !metadata.file_type().is_dir() || metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
+        return Err("Saved profile owner folder is not safely owned.".to_owned());
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("Could not secure saved profile owner folder: {error}"))
+}
+
+fn remove_saved_owner(id: &str) -> Result<(), String> {
+    let path = saved_owner_path(id);
+    if read_saved_owner(id)?.is_none() {
+        return Ok(());
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn saved_owner_mismatch() -> &'static str {
+    "Saved profile data belongs to another desktop account."
+}
+
+fn saved_owner_matches(saved_uid: u32, desktop_uid: u32) -> bool {
+    saved_uid == desktop_uid
 }
 
 fn path_exists(path: &Path) -> Result<bool, String> {
