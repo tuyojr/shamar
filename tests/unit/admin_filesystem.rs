@@ -1,6 +1,7 @@
 use super::{
     account_ids, copy_profile_tree, copy_regular_file, create_private_directory,
-    is_supported_browser_process, process_effective_uid, process_uses_profile, read_process_file,
+    is_supported_browser_process, path_matches_open_file, process_effective_uid,
+    process_has_open_profile_path, process_uses_profile, read_process_file,
 };
 use std::fs::File;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -328,6 +329,37 @@ fn browser_process_match_uses_the_exact_profile_folder() {
     ));
     assert!(!process_uses_profile(
         b"chromium\0--user-data-dir=/var/lib/shamar/profiles/personal/data\0",
+        profile
+    ));
+}
+
+#[test]
+fn open_profile_file_detection_covers_browser_processes_without_profile_flags() {
+    let temp = TestDirectory::new("open-profile-fd");
+    let process = temp.path().join("proc/1234");
+    let profile = temp.path().join("protected/data");
+    std::fs::create_dir_all(process.join("fd")).expect("create fake process fd folder");
+    std::fs::create_dir_all(&profile).expect("create profile folder");
+    let file = profile.join("Default/Cookies");
+    std::fs::create_dir_all(file.parent().expect("cookies parent"))
+        .expect("create profile subfolder");
+    std::fs::write(&file, "cookie data").expect("write profile file");
+    symlink(&file, process.join("fd/17")).expect("link fake process fd to profile file");
+    let process_directory = File::open(process).expect("open fake process folder");
+
+    assert!(process_has_open_profile_path(&process_directory, &profile));
+}
+
+#[test]
+fn open_profile_file_detection_rejects_neighbor_paths_and_handles_deleted_files() {
+    let profile = b"/var/lib/shamar/profiles/work/data";
+
+    assert!(!path_matches_open_file(
+        b"/var/lib/shamar/profiles/work/data-backup/Cookies",
+        profile
+    ));
+    assert!(path_matches_open_file(
+        b"/var/lib/shamar/profiles/work/data/Default/Cookies (deleted)",
         profile
     ));
 }
