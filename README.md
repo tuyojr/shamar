@@ -2,7 +2,7 @@
 
 Shamar asks for an authenticator code before opening a protected Chromium or Google Chrome profile. It runs on Ubuntu with GNOME and Wayland and uses Linux accounts and PAM.
 
-When the browser closes, Shamar locks the profile files under a separate Linux account. After five minutes without keyboard or mouse activity, it closes the browser and locks the files again. Unsaved text in browser pages can be lost.
+When the browser closes, Shamar locks the profile files under a separate Linux account. If that account cannot be used, Shamar tries to lock the files to root and marks the profile unavailable. After five minutes without keyboard or mouse activity, it closes the browser and locks the files again. Unsaved text in browser pages can be lost.
 
 ## Install the release package
 
@@ -21,7 +21,7 @@ Google Chrome's official Linux download is available from [Google](https://suppo
 Then install the downloaded file and add your desktop account to the Shamar group:
 
 ```sh
-sudo apt install ./shamar_1.0.0+*_amd64.deb
+sudo apt install ./shamar_1.1.0+*_amd64.deb
 sudo usermod -aG shamar "$USER"
 ```
 
@@ -107,7 +107,7 @@ Sign out and back in for the group change to take effect. Package removal stops 
 
 APT may offer to remove `libpam-google-authenticator` afterward if no other package uses it. Run `sudo apt autoremove` only if you want APT to remove those unused dependencies too.
 
-Shamar leaves its profile accounts and data in place. Snap profile data stays under `/var/snap/chromium/common/shamar`; Flatpak Chromium and Google Chrome profile data stays under `/var/lib/shamar/profiles`. Settings and authenticator secrets stay under `/etc/shamar`. Back up anything you want to keep before deleting them. Shamar 1.0.0 has no profile deletion command, so run `sudo shamar-admin list` before uninstalling if you plan to remove profiles manually. Remove the `shamar` group only after removing all its members. If no account still uses it, remove the group with `sudo groupdel shamar`.
+Shamar leaves its profile accounts and data in place. Snap profile data stays under `/var/snap/chromium/common/shamar`; Flatpak Chromium and Google Chrome profile data stays under `/var/lib/shamar/profiles`. Settings and authenticator secrets stay under `/etc/shamar`. Back up anything you want to keep before deleting them. Shamar 1.1.0 has no profile deletion command, so run `sudo shamar-admin list` before uninstalling if you plan to remove profiles manually. Remove the `shamar` group only after removing all its members. If no account still uses it, remove the group with `sudo groupdel shamar`.
 
 The screenshots show the authenticator setup key. Treat that key as exposed and replace it before using that profile.
 
@@ -122,6 +122,8 @@ Shamar uses the [MIT License](LICENSE). You may use, change, combine, and sell i
 - Shamar changes ownership and permissions to protect profile files. It cannot revoke access through file handles a process opened before the profile was locked.
 - A hard-linked file points to the same data from every path. Locking it changes ownership and permissions on all links, so outside links may become inaccessible to the desktop account.
 - Snap and Flatpak can manage browser processes outside Shamar's process group; shutdown behavior needs confirmation on a real Ubuntu desktop. Idle time during system suspend also needs real-machine verification.
-- If one profile cannot be locked at startup, Shamar disables that profile and continues serving the others. Check the service log and repair the profile before restarting Shamar.
+- If a profile can only be locked to root, Shamar marks it unavailable and continues serving other profiles. The app shows “unavailable”; restart Shamar to retry the profile account. If neither owner change works, Shamar refuses to start or stops after the browser closes. Check the service log, repair the profile path and permissions, then run `sudo systemctl restart shamar.service`.
+- If the computer's storage refuses both owner changes, Shamar cannot guarantee that profile is protected. Fix the storage or permissions problem before using that profile again.
+- Shamar keeps each profile's top folder inaccessible while it prepares the files for opening. It exposes the folder only after the full tree is ready. A desktop process that already holds an open file handle can keep using that handle after Shamar changes ownership.
 - Only add trusted accounts to the `shamar` group. Idle connections no longer use request workers. Shamar keeps at most 16 partially received requests, with one connection per account; group members could still fill that bounded queue.
 - Closing Chromium after idle time may discard unsaved page text.
