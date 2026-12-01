@@ -1,4 +1,6 @@
-use shamar::profile_fs::{set_directory_owner, set_tree_owner, set_tree_owner_for_unlock};
+use shamar::profile_fs::{
+    set_directory_owner, set_tree_owner, set_tree_owner_for_unlock, set_tree_owner_report,
+};
 use std::fs::hard_link;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -195,6 +197,7 @@ fn tree_owner_update_does_not_follow_links_or_change_outside_hardlinks() {
     let hardlink_owner = current_owner(&hardlink_target);
 
     assert!(set_tree_owner(&profile, uid, gid).is_err());
+    assert!(set_tree_owner_report(&profile, uid, gid).expect("update linked profile tree"));
 
     assert_eq!(mode(&symlink_target), 0o644);
     assert_eq!(mode(&outside_file), 0o644);
