@@ -282,6 +282,13 @@ fn restore_profile_owner(
                 profile.id, profile.data_dir
             ))
         }
+        TreeLockOutcome::HardLinksLocked { account_error } => {
+            state.mark_profile_unavailable(&profile.id);
+            Err(format!(
+                "Profile {} at {} was secured to root and disabled because it contains hard-linked files: {account_error}",
+                profile.id, profile.data_dir
+            ))
+        }
         TreeLockOutcome::Unsecured {
             account_error,
             root_error,
