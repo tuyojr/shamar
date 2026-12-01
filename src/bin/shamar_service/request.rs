@@ -146,7 +146,7 @@ fn release_profile(profile_id: &str, state: &ServiceState) {
 }
 
 pub(super) fn read_request(stream: impl Read) -> Result<Request, String> {
-    let mut bytes = Vec::new();
+    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_IPC_BYTES + 1));
     let reader = BufReader::new(stream);
     let size = match reader
         .take((MAX_IPC_BYTES + 1) as u64)
@@ -173,6 +173,17 @@ pub(super) fn read_ready_request(
 ) -> std::io::Result<bool> {
     let mut chunk = Zeroizing::new([0; 4096]);
     loop {
+        if bytes.len() > MAX_IPC_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "request exceeds the size limit",
+            ));
+        }
+        if bytes.capacity() < MAX_IPC_BYTES + 1 {
+            bytes
+                .try_reserve_exact(MAX_IPC_BYTES + 1 - bytes.len())
+                .map_err(std::io::Error::other)?;
+        }
         let remaining = MAX_IPC_BYTES.saturating_add(1).saturating_sub(bytes.len());
         let read_size = remaining.min(chunk.len());
         match stream.read(&mut chunk[..read_size]) {
@@ -185,6 +196,7 @@ pub(super) fn read_ready_request(
             Ok(size) => {
                 bytes.extend_from_slice(&chunk[..size]);
                 if let Some(end) = bytes.iter().position(|byte| *byte == b'\n') {
+                    bytes[end + 1..].zeroize();
                     bytes.truncate(end + 1);
                     return Ok(true);
                 }
