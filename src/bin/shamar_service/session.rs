@@ -1,5 +1,5 @@
 use super::Peer;
-use super::system::set_tree_owner;
+use super::system::set_tree_owner_with_retry;
 use shamar::linux;
 use shamar::{IDLE_LIMIT_MS, Profile, Response};
 use std::collections::{HashMap, HashSet};
@@ -19,6 +19,15 @@ pub(super) struct ActiveSession {
 pub(super) struct ServiceState {
     pub(super) active: Mutex<HashMap<String, Arc<ActiveSession>>>,
     pub(super) busy: Mutex<HashSet<String>>,
+    pub(super) unavailable: Mutex<HashSet<String>>,
+}
+
+impl ServiceState {
+    pub(super) fn mark_profile_unavailable(&self, profile_id: &str) {
+        if let Ok(mut unavailable) = self.unavailable.lock() {
+            unavailable.insert(profile_id.to_owned());
+        }
+    }
 }
 
 pub(super) fn heartbeat(
@@ -87,6 +96,7 @@ pub(super) fn supervise_session(
     session: Arc<ActiveSession>,
     state: Arc<ServiceState>,
 ) {
+    let child_group = child.id() as i32;
     loop {
         if session_should_lock(&session, Instant::now()) {
             let _ = terminate_child_group(child);
@@ -102,17 +112,19 @@ pub(super) fn supervise_session(
         }
     }
 
-    let mut lock_result = Err("Could not lock the profile.".to_owned());
-    for _ in 0..10 {
-        lock_result = set_tree_owner(&profile.data_dir, owner.0, owner.1);
-        if lock_result.is_ok() {
-            break;
-        }
-        thread::sleep(Duration::from_millis(250));
-    }
+    let lock_result = set_tree_owner_with_retry(&profile.data_dir, owner.0, owner.1);
     if let Err(error) = lock_result {
+        if linux::process_group_exists(child_group).unwrap_or(true)
+            && let Err(kill_error) = linux::kill_process_group(child_group)
+        {
+            eprintln!(
+                "shamar-service: could not stop Chromium for profile {}: {kill_error}",
+                profile.id
+            );
+        }
+        state.mark_profile_unavailable(&profile.id);
         eprintln!(
-            "shamar-service: could not lock profile {}: {error}",
+            "shamar-service: could not lock profile {}: {error}; future unlocks are disabled until the service restarts",
             profile.id
         );
     }
