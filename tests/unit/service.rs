@@ -1,17 +1,20 @@
 use super::Peer;
 use super::auth::{CodeConversation, valid_code};
-use super::request::{profile_display_name, read_ready_request, read_request, reserve_profile};
+use super::request::{
+    profile_display_name, read_ready_request, read_request, request_uses_profile_lock,
+    reserve_profile,
+};
 use super::server::{ConnectionLimiter, pending_queue_has_room};
 use super::session::{
-    ActiveSession, ServiceState, heartbeat, lock_profile_request, session_should_lock,
-    terminate_child_group,
+    ActiveSession, ServiceState, heartbeat, lock_profile_request, profile_is_current,
+    session_should_lock, terminate_child_group,
 };
 use super::system::{
     TreeLockOutcome, group_ids_for_user, set_tree_owner_with_fallback_using, validate_session,
 };
 use pam_client::ConversationHandler;
 use shamar::Browser;
-use shamar::{IDLE_LIMIT_MS, MAX_IPC_BYTES, Profile, Request, Response, SessionInfo};
+use shamar::{Config, IDLE_LIMIT_MS, MAX_IPC_BYTES, Profile, Request, Response, SessionInfo};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Write};
 use std::os::unix::net::UnixStream;
@@ -324,6 +327,33 @@ fn profile_owner_is_checked_before_reserving_the_profile() {
 }
 
 #[test]
+fn a_finished_session_only_relocks_to_its_saved_owner_if_config_still_matches() {
+    let profile = Profile {
+        id: "work".to_owned(),
+        name: "Work".to_owned(),
+        pam_user: "shamar-work".to_owned(),
+        desktop_uid: 1000,
+        browser: Browser::ChromiumSnap,
+        data_dir: "/var/snap/chromium/common/shamar/profiles/work/data".to_owned(),
+        profile_dir: "Default".to_owned(),
+    };
+    let config = Config {
+        profiles: vec![profile.clone()],
+    };
+
+    assert!(profile_is_current(&config, &profile));
+    assert!(!profile_is_current(
+        &Config {
+            profiles: Vec::new()
+        },
+        &profile
+    ));
+    let mut changed = profile.clone();
+    changed.pam_user = "shamar-reused".to_owned();
+    assert!(!profile_is_current(&config, &changed));
+}
+
+#[test]
 fn unavailable_profile_cannot_be_reserved_again() {
     let profile = Profile {
         id: "work".to_owned(),
@@ -362,7 +392,7 @@ fn tree_lock_fallback_secures_to_root_before_reporting_the_profile_unavailable()
     let outcome = set_tree_owner_with_fallback_using("/profile", 2000, 2000, |path, uid, gid| {
         calls.push((path.to_owned(), uid, gid));
         if uid == 0 {
-            Ok(())
+            Ok(false)
         } else {
             Err("profile owner change failed".to_owned())
         }
@@ -388,11 +418,46 @@ fn tree_lock_keeps_the_profile_account_when_its_owner_change_succeeds() {
     let mut calls = Vec::new();
     let outcome = set_tree_owner_with_fallback_using("/profile", 2000, 2000, |path, uid, gid| {
         calls.push((path.to_owned(), uid, gid));
-        Ok(())
+        Ok(false)
     });
 
     assert_eq!(outcome, TreeLockOutcome::ProfileAccount);
     assert_eq!(calls, [("/profile".to_owned(), 2000, 2000)]);
+}
+
+#[test]
+fn hard_linked_profile_is_locked_to_root_and_disabled_without_stopping_service() {
+    let mut calls = Vec::new();
+    let outcome = set_tree_owner_with_fallback_using("/profile", 2000, 2000, |path, uid, gid| {
+        calls.push((path.to_owned(), uid, gid));
+        Ok(true)
+    });
+
+    assert_eq!(
+        outcome,
+        TreeLockOutcome::HardLinksLocked {
+            account_error: shamar::profile_fs::HARD_LINKED_FILES_REASON.to_owned(),
+        }
+    );
+    assert_eq!(
+        calls,
+        [
+            ("/profile".to_owned(), 2000, 2000),
+            ("/profile".to_owned(), 0, 0)
+        ]
+    );
+}
+
+#[test]
+fn heartbeat_and_lock_requests_do_not_wait_for_profile_admin_work() {
+    assert!(!request_uses_profile_lock(&Request::Heartbeat {
+        profile_id: "work".to_owned(),
+        idle_ms: 0,
+    }));
+    assert!(!request_uses_profile_lock(&Request::Lock {
+        profile_id: "work".to_owned(),
+    }));
+    assert!(request_uses_profile_lock(&Request::List));
 }
 
 #[test]
