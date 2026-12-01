@@ -1,4 +1,5 @@
-use super::path_exists;
+use super::{path_exists, take_profile, validate_saved_profile_data};
+use shamar::{Browser, Config, Profile};
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -35,4 +36,59 @@ fn path_exists_detects_a_dangling_symlink() {
 
     assert!(path_exists(&dangling_link).expect("check dangling link"));
     assert!(!path_exists(&missing).expect("check missing path"));
+}
+
+#[test]
+fn remove_profile_takes_only_the_requested_profile() {
+    let mut config = Config {
+        profiles: vec![profile("work"), profile("personal")],
+    };
+
+    let removed = take_profile(&mut config, "work").expect("remove selected profile");
+
+    assert_eq!(removed.id, "work");
+    assert_eq!(config.profiles.len(), 1);
+    assert_eq!(config.profiles[0].id, "personal");
+}
+
+#[test]
+fn remove_profile_reports_an_unknown_id_without_changing_config() {
+    let mut config = Config {
+        profiles: vec![profile("work")],
+    };
+
+    assert!(take_profile(&mut config, "missing").is_err());
+    assert_eq!(config.profiles.len(), 1);
+}
+
+#[test]
+fn saved_profile_validation_accepts_a_missing_profile() {
+    let temp = TestDirectory::new();
+    let home = temp.0.join("work");
+    let data_dir = home.join("data");
+
+    assert!(!validate_saved_profile_data(&home, &data_dir).expect("check missing data"));
+}
+
+#[test]
+fn saved_profile_validation_rejects_a_linked_profile_folder() {
+    let temp = TestDirectory::new();
+    let target = temp.0.join("target");
+    std::fs::create_dir_all(target.join("data")).expect("create target profile");
+    let home = temp.0.join("work");
+    symlink(target, &home).expect("link profile folder");
+
+    assert!(validate_saved_profile_data(&home, &home.join("data")).is_err());
+}
+
+fn profile(id: &str) -> Profile {
+    Profile {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        pam_user: format!("shamar-{id}"),
+        desktop_uid: 1000,
+        browser: Browser::ChromiumFlatpak,
+        data_dir: Browser::ChromiumFlatpak.data_dir(id),
+        profile_dir: "Default".to_owned(),
+    }
 }
