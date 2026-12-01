@@ -45,6 +45,8 @@ pub(super) fn build(app: &gtk::Application) {
     let open_button = gtk::Button::with_label("Open profile");
     open_button.add_css_class("suggested-action");
     window.set_default_widget(Some(&open_button));
+    let enter_button = open_button.clone();
+    code.connect_activate(move |_| enter_button.emit_clicked());
 
     let lock_button = gtk::Button::with_label("Lock profiles now");
     lock_button.set_sensitive(false);
@@ -91,7 +93,6 @@ fn create_code_entry() -> gtk::Entry {
     entry.set_input_purpose(gtk::InputPurpose::Digits);
     entry.set_max_length(16);
     entry.set_placeholder_text(Some("Authenticator code"));
-    entry.set_activates_default(true);
     entry
 }
 
