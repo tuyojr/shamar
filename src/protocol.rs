@@ -89,8 +89,14 @@ impl Response {
 }
 
 pub fn send_request(request: &Request) -> Result<Response, String> {
-    let mut stream = UnixStream::connect(SOCKET_PATH)
-        .map_err(|_| "Shamar's background service is not running.".to_owned())?;
+    let mut stream = UnixStream::connect(SOCKET_PATH).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::PermissionDenied {
+            "Your account cannot reach Shamar. Sign out and back in if it was just added to the shamar group."
+                .to_owned()
+        } else {
+            "Shamar's background service is not running.".to_owned()
+        }
+    })?;
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .map_err(|error| error.to_string())?;
