@@ -10,7 +10,7 @@ pub(super) fn connect_open(button: &gtk::Button, widgets: &WindowWidgets) {
         code: widgets.code.clone(),
         status: widgets.status.clone(),
         lock_button: widgets.lock_button.clone(),
-        active_profile: widgets.active_profile.clone(),
+        active_profiles: widgets.active_profiles.clone(),
     };
     button.connect_clicked(move |_| {
         let Some(profile_id) = widgets.profile_picker.active_id() else {
@@ -23,8 +23,17 @@ pub(super) fn connect_open(button: &gtk::Button, widgets: &WindowWidgets) {
             widgets.status.set_text("Enter an authenticator code.");
             return;
         }
-        unlock_profile(&profile_id, entered, &widgets);
+        let normalized = normalize_code(&entered);
+        unlock_profile(&profile_id, normalized, &widgets);
     });
+}
+
+fn normalize_code(code: &str) -> Zeroizing<String> {
+    Zeroizing::new(
+        code.chars()
+            .filter(|character| !character.is_whitespace())
+            .collect(),
+    )
 }
 
 pub(super) fn unlock_profile(
@@ -51,7 +60,10 @@ pub(super) fn unlock_profile(
 
     match reply {
         Ok(reply) if reply.ok => {
-            widgets.active_profile.replace(Some(profile_id.to_owned()));
+            widgets
+                .active_profiles
+                .borrow_mut()
+                .insert(profile_id.to_owned());
             widgets.lock_button.set_sensitive(true);
             widgets
                 .status
@@ -63,26 +75,37 @@ pub(super) fn unlock_profile(
 }
 
 pub(super) fn connect_lock(button: &gtk::Button, widgets: &WindowWidgets) {
-    let active_profile = widgets.active_profile.clone();
+    let active_profiles = widgets.active_profiles.clone();
     let status = widgets.status.clone();
     let lock_button = button.clone();
     button.connect_clicked(move |_| {
-        let Some(profile_id) = active_profile.borrow().clone() else {
+        let profile_ids = active_profiles.borrow().iter().cloned().collect::<Vec<_>>();
+        if profile_ids.is_empty() {
             status.set_text("No profile is open.");
             return;
-        };
-        match send_request(&Request::Lock { profile_id }) {
-            Ok(reply) if reply.ok && reply.locked => {
-                active_profile.replace(None);
-                lock_button.set_sensitive(false);
-                status.set_text("Profile locked. Enter a new code to open it again.");
+        }
+        let mut remaining = 0;
+        for profile_id in profile_ids {
+            match send_request(&Request::Lock {
+                profile_id: profile_id.clone(),
+            }) {
+                Ok(reply) if reply.ok && reply.locked => {
+                    active_profiles.borrow_mut().remove(&profile_id);
+                }
+                Ok(reply) if reply.ok => remaining += 1,
+                Ok(reply) => status.set_text(&reply.message),
+                Err(message) => status.set_text(&message),
             }
-            Ok(reply) if reply.ok => {
-                lock_button.set_sensitive(false);
-                status.set_text("Profile is closing. Shamar will lock it when Chromium closes.");
-            }
-            Ok(reply) => status.set_text(&reply.message),
-            Err(message) => status.set_text(&message),
+        }
+        lock_button.set_sensitive(!active_profiles.borrow().is_empty());
+        if remaining > 0 {
+            status.set_text("Profiles are closing. Shamar will lock them when Chromium closes.");
+        } else if active_profiles.borrow().is_empty() {
+            status.set_text("Profiles locked. Enter a new code to open them again.");
         }
     });
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/actions.rs"]
+mod tests;
