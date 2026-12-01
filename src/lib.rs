@@ -2,6 +2,7 @@
 
 pub mod browser;
 pub mod config;
+pub mod config_lock;
 #[allow(unsafe_code)]
 pub mod linux;
 #[allow(unsafe_code)]
