@@ -5,7 +5,7 @@ case "${1:-}" in
   remove|purge)
     if [ -d /run/systemd/system ]; then
       systemctl daemon-reload
-      systemctl reset-failed shamar.service || true
+      systemctl reset-failed shamar.service >/dev/null 2>&1 || true
     fi
     ;;
 esac
