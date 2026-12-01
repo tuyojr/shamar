@@ -2,7 +2,7 @@ use super::Peer;
 use super::auth::valid_code;
 use super::launch::unlock_reserved;
 use super::session::{ServiceState, heartbeat, lock_profile_request};
-use super::system::{peer_from_socket, validate_session};
+use super::system::validate_session;
 use shamar::{
     MAX_IPC_BYTES, ProfileSummary, Request, Response, SessionInfo, parse_request, read_config,
     valid_id,
@@ -10,22 +10,20 @@ use shamar::{
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use zeroize::{Zeroize, Zeroizing};
 
 pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) fn handle_connection(
     mut stream: UnixStream,
-    deadline: Instant,
+    request_bytes: Zeroizing<Vec<u8>>,
+    peer: Peer,
     state: Arc<ServiceState>,
 ) {
     let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
-    let reply = match peer_from_socket(&stream) {
-        Ok(peer) => match read_request(DeadlineReader::until(&mut stream, deadline)) {
-            Ok(request) => handle_request(request, peer, &state),
-            Err(message) => Response::error(message),
-        },
+    let reply = match read_request(request_bytes.as_slice()) {
+        Ok(request) => handle_request(request, peer, &state),
         Err(message) => Response::error(message),
     };
     if serde_json::to_writer(&mut stream, &reply).is_ok() {
@@ -125,6 +123,15 @@ pub(super) fn reserve_profile(
         .active
         .lock()
         .map_err(|_| "Shamar could not open the profile.".to_owned())?;
+    let unavailable = state
+        .unavailable
+        .lock()
+        .map_err(|_| "Shamar could not open the profile.".to_owned())?;
+    if unavailable.contains(&profile.id) {
+        return Err(
+            "That profile could not be locked and is disabled until Shamar restarts.".to_owned(),
+        );
+    }
     if active.contains_key(&profile.id) || busy.contains(&profile.id) {
         return Err("That profile is already open.".to_owned());
     }
@@ -160,30 +167,37 @@ pub(super) fn read_request(stream: impl Read) -> Result<Request, String> {
     request.map_err(|_| "The request was not valid.".to_owned())
 }
 
-pub(super) struct DeadlineReader<'a> {
-    stream: &'a mut UnixStream,
-    deadline: Instant,
-}
-
-impl<'a> DeadlineReader<'a> {
-    pub(super) fn until(stream: &'a mut UnixStream, deadline: Instant) -> Self {
-        Self { stream, deadline }
-    }
-}
-
-impl Read for DeadlineReader<'_> {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        if buffer.is_empty() {
-            return Ok(0);
+pub(super) fn read_ready_request(
+    stream: &mut UnixStream,
+    bytes: &mut Zeroizing<Vec<u8>>,
+) -> std::io::Result<bool> {
+    let mut chunk = Zeroizing::new([0; 4096]);
+    loop {
+        let remaining = MAX_IPC_BYTES.saturating_add(1).saturating_sub(bytes.len());
+        let read_size = remaining.min(chunk.len());
+        match stream.read(&mut chunk[..read_size]) {
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "request ended before its newline",
+                ));
+            }
+            Ok(size) => {
+                bytes.extend_from_slice(&chunk[..size]);
+                if let Some(end) = bytes.iter().position(|byte| *byte == b'\n') {
+                    bytes.truncate(end + 1);
+                    return Ok(true);
+                }
+                if bytes.len() > MAX_IPC_BYTES {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "request exceeds the size limit",
+                    ));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
         }
-        let remaining = self.deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "request deadline elapsed",
-            ));
-        }
-        self.stream.set_read_timeout(Some(remaining))?;
-        self.stream.read(buffer)
     }
 }
