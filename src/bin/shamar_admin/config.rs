@@ -121,9 +121,9 @@ fn desktop_uid_from_env(
         let uid = uid
             .parse::<u32>()
             .map_err(|_| "The desktop account was not found.".to_owned())?;
-        passwd.lines().find(|line| {
-            line.split(':').nth(2).and_then(|field| field.parse().ok()) == Some(uid)
-        })
+        passwd
+            .lines()
+            .find(|line| line.split(':').nth(2).and_then(|field| field.parse().ok()) == Some(uid))
     } else {
         let name = sudo_user.ok_or_else(|| {
             "Run this command with sudo from the desktop account that will use it.".to_owned()
