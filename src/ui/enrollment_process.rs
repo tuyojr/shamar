@@ -70,6 +70,7 @@ pub(super) fn start(
     id: String,
     name: String,
     browser: String,
+    adopt_legacy_data: bool,
     events: mpsc::Sender<Event>,
 ) -> Controller {
     let (input, inputs) = mpsc::channel();
@@ -82,6 +83,7 @@ pub(super) fn start(
             &id,
             &name,
             &browser,
+            adopt_legacy_data,
             &events,
             &inputs,
             &worker_stdin,
@@ -100,6 +102,7 @@ fn run_setup(
     id: &str,
     name: &str,
     browser: &str,
+    adopt_legacy_data: bool,
     events: &mpsc::Sender<Event>,
     inputs: &mpsc::Receiver<Input>,
     shared_stdin: &Arc<Mutex<Option<ChildStdin>>>,
@@ -108,7 +111,7 @@ fn run_setup(
     if cancelled.load(Ordering::Acquire) {
         return Err("Profile setup was cancelled.".to_owned());
     }
-    let mut child = launch_admin(id, name, browser)?;
+    let mut child = launch_admin(id, name, browser, adopt_legacy_data)?;
     let Some(stderr) = child.stderr.take() else {
         let _ = child.kill();
         let _ = child.wait();
@@ -243,16 +246,25 @@ fn fail_child(child: &mut Child, stdout: &mut impl Read, stdin: &Arc<Mutex<Optio
     let _ = child.wait();
 }
 
-fn launch_admin(id: &str, name: &str, browser: &str) -> Result<Child, String> {
-    Command::new("/usr/bin/pkexec")
-        .args([
-            "/usr/bin/shamar-admin",
-            "add",
-            id,
-            name,
-            "--browser",
-            browser,
-        ])
+fn launch_admin(
+    id: &str,
+    name: &str,
+    browser: &str,
+    adopt_legacy_data: bool,
+) -> Result<Child, String> {
+    let mut command = Command::new("/usr/bin/pkexec");
+    command.args([
+        "/usr/bin/shamar-admin",
+        "add",
+        id,
+        name,
+        "--browser",
+        browser,
+    ]);
+    if adopt_legacy_data {
+        command.arg("--adopt-saved-data");
+    }
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
