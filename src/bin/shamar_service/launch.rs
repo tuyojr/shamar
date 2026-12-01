@@ -1,7 +1,7 @@
 use super::auth::authenticate;
 use super::session::{ActiveSession, ServiceState, supervise_session, terminate_child_group};
 use super::system::{
-    CallerDetails, caller_details, gid_for_name, set_tree_owner, set_tree_owner_with_retry,
+    CallerDetails, caller_details, gid_for_name, set_tree_owner, set_tree_owner_with_root_fallback,
     user_ids,
 };
 use super::{Peer, SETPRIV_PATH};
@@ -269,7 +269,7 @@ fn restore_profile_owner(
     owner: (u32, u32),
     state: &ServiceState,
 ) -> Result<(), String> {
-    set_tree_owner_with_retry(&profile.data_dir, owner.0, owner.1).map_err(|error| {
+    set_tree_owner_with_root_fallback(&profile.data_dir, owner.0, owner.1).map_err(|error| {
         state.mark_profile_unavailable(&profile.id);
         format!(
             "Could not re-lock profile {}: {error}. Further unlocks are disabled until Shamar restarts",
