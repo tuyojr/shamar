@@ -119,5 +119,9 @@ Shamar uses the [MIT License](LICENSE). You may use, change, combine, and sell i
 
 - Shamar supports Ubuntu GNOME on Wayland and the Chromium snap, Flatpak Chromium, and Google Chrome `.deb` package.
 - A local administrator can change the setup or read profile files.
+- Shamar changes ownership and permissions to protect profile files. It cannot revoke access through file handles a process opened before the profile was locked.
+- A hard-linked file points to the same data from every path. Locking it changes ownership and permissions on all links, so outside links may become inaccessible to the desktop account.
+- Snap and Flatpak can manage browser processes outside Shamar's process group; shutdown behavior needs confirmation on a real Ubuntu desktop. Idle time during system suspend also needs real-machine verification.
+- If one profile cannot be locked at startup, Shamar disables that profile and continues serving the others. Check the service log and repair the profile before restarting Shamar.
 - Only add trusted accounts to the `shamar` group. Idle connections no longer use request workers. Shamar keeps at most 16 partially received requests, with one connection per account; group members could still fill that bounded queue.
 - Closing Chromium after idle time may discard unsaved page text.
