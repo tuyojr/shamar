@@ -138,20 +138,46 @@ pub(super) fn set_tree_owner_with_retry(path: &str, uid: u32, gid: u32) -> Resul
     Err(last_error)
 }
 
-pub(super) fn set_tree_owner_with_root_fallback(
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum TreeLockOutcome {
+    ProfileAccount,
+    RootFallback {
+        account_error: String,
+    },
+    Unsecured {
+        account_error: String,
+        root_error: String,
+    },
+}
+
+pub(super) fn set_tree_owner_with_root_fallback(path: &str, uid: u32, gid: u32) -> TreeLockOutcome {
+    set_tree_owner_with_fallback_using(path, uid, gid, set_tree_owner_with_retry)
+}
+
+pub(super) fn set_tree_owner_with_fallback_using(
     path: &str,
     uid: u32,
     gid: u32,
-) -> Result<(), String> {
-    match set_tree_owner_with_retry(path, uid, gid) {
-        Ok(()) => Ok(()),
-        Err(lock_error) => match set_tree_owner_with_retry(path, 0, 0) {
-            Ok(()) => Err(format!(
-                "Could not lock the profile to its account: {lock_error}; profile was secured to root and disabled"
-            )),
-            Err(root_error) => Err(format!(
-                "Could not lock the profile: {lock_error}; root fallback failed: {root_error}"
-            )),
+    mut set_owner: impl FnMut(&str, u32, u32) -> Result<(), String>,
+) -> TreeLockOutcome {
+    match set_owner(path, uid, gid) {
+        Ok(()) => TreeLockOutcome::ProfileAccount,
+        Err(account_error) => match set_owner(path, 0, 0) {
+            Ok(()) => TreeLockOutcome::RootFallback { account_error },
+            Err(root_error) => TreeLockOutcome::Unsecured {
+                account_error,
+                root_error,
+            },
+        },
+    }
+}
+
+fn set_tree_owner_to_root(path: &str, account_error: String) -> TreeLockOutcome {
+    match set_tree_owner_with_retry(path, 0, 0) {
+        Ok(()) => TreeLockOutcome::RootFallback { account_error },
+        Err(root_error) => TreeLockOutcome::Unsecured {
+            account_error,
+            root_error,
         },
     }
 }
@@ -174,39 +200,40 @@ pub(super) fn lock_profiles_on_startup() -> Result<HashSet<String>, String> {
         Err(error) => return Err(error),
     };
     let mut failures = HashSet::new();
+    let mut unsecured = Vec::new();
     for profile in config.profiles {
-        match user_ids(&profile.pam_user) {
-            Ok((uid, gid)) => {
-                if let Err(error) = set_tree_owner(&profile.data_dir, uid, gid) {
-                    match set_tree_owner(&profile.data_dir, 0, 0) {
-                        Ok(()) => eprintln!(
-                            "Could not lock profile {} to its account: {error}; locked to root and disabled",
-                            profile.id
-                        ),
-                        Err(root_error) => eprintln!(
-                            "Could not lock profile {} to its account: {error}; root fallback also failed: {root_error}; profile disabled",
-                            profile.id
-                        ),
-                    }
-                    failures.insert(profile.id);
-                }
+        let outcome = match user_ids(&profile.pam_user) {
+            Ok((uid, gid)) => set_tree_owner_with_root_fallback(&profile.data_dir, uid, gid),
+            Err(account_error) => set_tree_owner_to_root(&profile.data_dir, account_error),
+        };
+        match outcome {
+            TreeLockOutcome::ProfileAccount => {}
+            TreeLockOutcome::RootFallback { account_error } => {
+                eprintln!(
+                    "Shamar: profile {} at {} was locked to root and disabled because its profile account could not be used: {account_error}",
+                    profile.id, profile.data_dir
+                );
+                failures.insert(profile.id);
             }
-            Err(error) => {
-                let fallback = set_tree_owner(&profile.data_dir, 0, 0);
-                if let Err(lock_error) = fallback {
-                    eprintln!(
-                        "Could not lock profile {}: account lookup failed: {error}; root fallback also failed: {lock_error}; profile disabled",
-                        profile.id
-                    );
-                } else {
-                    eprintln!(
-                        "Could not use the profile account for {}: {error}; profile was locked to root and disabled",
-                        profile.id
-                    );
-                }
+            TreeLockOutcome::Unsecured {
+                account_error,
+                root_error,
+            } => {
+                eprintln!(
+                    "Shamar security error: profile {} at {} could not be secured: profile account error: {account_error}; root fallback error: {root_error}",
+                    profile.id, profile.data_dir
+                );
+                unsecured.push(profile.id.clone());
                 failures.insert(profile.id);
             }
         }
+    }
+    if !unsecured.is_empty() {
+        unsecured.sort_unstable();
+        return Err(format!(
+            "Shamar did not start because these profiles could not be secured: {}. Check the service log and fix their ownership or storage errors.",
+            unsecured.join(", ")
+        ));
     }
     Ok(failures)
 }
