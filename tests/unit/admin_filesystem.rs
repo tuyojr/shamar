@@ -1,6 +1,6 @@
 use super::{
     account_ids, copy_profile_tree, copy_regular_file, create_private_directory,
-    is_supported_browser_process, process_effective_uid, read_process_file,
+    is_supported_browser_process, process_effective_uid, process_uses_profile, read_process_file,
 };
 use std::fs::File;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -308,4 +308,26 @@ fn process_uid_parser_uses_effective_uid() {
         Some(1001)
     );
     assert_eq!(process_effective_uid("Name:\tchromium\n"), None);
+}
+
+#[test]
+fn browser_process_match_uses_the_exact_profile_folder() {
+    let profile = Path::new("/var/lib/shamar/profiles/work/data");
+
+    assert!(process_uses_profile(
+        b"/usr/lib/chromium/chromium\0--user-data-dir=/var/lib/shamar/profiles/work/data\0",
+        profile
+    ));
+    assert!(process_uses_profile(
+        b"chrome_crashpad\0--database=/var/lib/shamar/profiles/work/data/Crash Reports\0",
+        profile
+    ));
+    assert!(!process_uses_profile(
+        b"chromium\0--user-data-dir=/var/lib/shamar/profiles/work/data-backup\0",
+        profile
+    ));
+    assert!(!process_uses_profile(
+        b"chromium\0--user-data-dir=/var/lib/shamar/profiles/personal/data\0",
+        profile
+    ));
 }
