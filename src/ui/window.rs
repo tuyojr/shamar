@@ -2,6 +2,7 @@ use super::{actions, monitor, profiles};
 use gtk::prelude::*;
 use gtk4 as gtk;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 pub(super) struct WindowWidgets {
@@ -9,7 +10,7 @@ pub(super) struct WindowWidgets {
     pub(super) code: gtk::Entry,
     pub(super) status: gtk::Label,
     pub(super) lock_button: gtk::Button,
-    pub(super) active_profile: Rc<RefCell<Option<String>>>,
+    pub(super) active_profiles: Rc<RefCell<HashSet<String>>>,
 }
 
 pub(super) fn build(app: &gtk::Application) {
@@ -45,7 +46,7 @@ pub(super) fn build(app: &gtk::Application) {
     open_button.add_css_class("suggested-action");
     window.set_default_widget(Some(&open_button));
 
-    let lock_button = gtk::Button::with_label("Lock now");
+    let lock_button = gtk::Button::with_label("Lock profiles now");
     lock_button.set_sensitive(false);
     let add_button = gtk::Button::with_label("Add profile");
     let status = create_status(initial_message, has_profiles);
@@ -54,7 +55,7 @@ pub(super) fn build(app: &gtk::Application) {
         code,
         status,
         lock_button,
-        active_profile: Rc::new(RefCell::new(None)),
+        active_profiles: Rc::new(RefCell::new(HashSet::new())),
     };
 
     actions::connect_open(&open_button, &widgets);
