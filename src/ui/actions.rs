@@ -69,7 +69,10 @@ pub(super) fn unlock_profile(
                 .status
                 .set_text("Profile open. It closes after five minutes without activity.");
         }
-        Ok(reply) => widgets.status.set_text(&reply.message),
+        Ok(reply) => {
+            widgets.status.set_text(&reply.message);
+            super::profiles::refresh_picker(&widgets.profile_picker, profile_id);
+        }
         Err(message) => widgets.status.set_text(&message),
     }
 }
