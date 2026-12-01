@@ -1,7 +1,7 @@
 use super::Peer;
 use super::auth::{CodeConversation, valid_code};
 use super::request::{read_ready_request, read_request, reserve_profile};
-use super::server::ConnectionLimiter;
+use super::server::{ConnectionLimiter, pending_queue_has_room};
 use super::session::{
     ActiveSession, ServiceState, heartbeat, lock_profile_request, session_should_lock,
 };
@@ -14,7 +14,6 @@ use std::io::{Cursor, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
@@ -247,6 +246,22 @@ fn nonblocking_request_reader_rejects_input_over_the_size_limit() {
 }
 
 #[test]
+fn nonblocking_request_reader_classifies_an_oversized_buffer_as_invalid_data() {
+    let (_client, mut server) = UnixStream::pair().expect("create local socket pair");
+    server
+        .set_nonblocking(true)
+        .expect("make server socket nonblocking");
+    let mut bytes = Zeroizing::new(vec![b'a'; MAX_IPC_BYTES + 1]);
+
+    assert_eq!(
+        read_ready_request(&mut server, &mut bytes)
+            .expect_err("oversized buffer must be rejected")
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+}
+
+#[test]
 fn profile_owner_is_checked_before_reserving_the_profile() {
     let profile = Profile {
         id: "work".to_owned(),
@@ -314,6 +329,12 @@ fn connection_limit_allows_only_one_request_per_account() {
     drop(first);
     assert!(limiter.acquire(1000).is_some());
     drop(other_account);
+}
+
+#[test]
+fn full_pending_queue_stops_listener_accepts() {
+    assert!(pending_queue_has_room(15));
+    assert!(!pending_queue_has_room(16));
 }
 
 #[test]
