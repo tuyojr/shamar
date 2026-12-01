@@ -1,9 +1,44 @@
-use super::write_config_file;
+use super::{desktop_uid_from_env, write_config_file};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 struct TestDirectory(PathBuf);
+
+const TEST_PASSWD: &str = concat!(
+    "root:x:0:0:root:/root:/bin/bash\n",
+    "bubba:x:1000:1000:Bubba:/home/bubba:/bin/bash\n",
+);
+
+#[test]
+fn desktop_account_comes_from_pkexec_uid() {
+    assert_eq!(
+        desktop_uid_from_env(TEST_PASSWD, Some("1000"), None),
+        Ok(1000)
+    );
+}
+
+#[test]
+fn pkexec_uid_takes_priority_over_sudo_user() {
+    assert_eq!(
+        desktop_uid_from_env(TEST_PASSWD, Some("1000"), Some("root")),
+        Ok(1000)
+    );
+}
+
+#[test]
+fn root_and_invalid_pkexec_uids_are_rejected() {
+    assert!(desktop_uid_from_env(TEST_PASSWD, Some("0"), None).is_err());
+    assert!(desktop_uid_from_env(TEST_PASSWD, Some("invalid"), None).is_err());
+}
+
+#[test]
+fn sudo_desktop_user_remains_supported() {
+    assert_eq!(
+        desktop_uid_from_env(TEST_PASSWD, None, Some("bubba")),
+        Ok(1000)
+    );
+}
 
 impl TestDirectory {
     fn new() -> Self {
