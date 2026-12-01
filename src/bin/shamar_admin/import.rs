@@ -10,6 +10,8 @@ pub(super) fn import_profile(id: &str, source: &str, profile_dir: &str) -> Resul
     if !valid_id(id) || !valid_profile_directory(profile_dir) {
         return Err("The profile ID or Chromium profile name is not valid.".to_owned());
     }
+    let _profile_lock = shamar::config_lock::ProfileOperationLock::exclusive()
+        .map_err(|_| "Could not coordinate the profile import safely.".to_owned())?;
     let mut config = read_config()?;
     let profile = config
         .profiles
