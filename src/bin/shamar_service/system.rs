@@ -3,6 +3,8 @@ use shamar::linux;
 use shamar::{CONFIG_PATH, SessionInfo, read_config};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
+use std::thread;
+use std::time::Duration;
 
 pub(super) fn peer_from_socket(stream: &UnixStream) -> Result<Peer, String> {
     linux::peer_credentials(stream.as_raw_fd())
@@ -119,6 +121,20 @@ pub(super) fn gid_for_name(group_name: &str) -> Result<u32, String> {
 pub(super) fn set_tree_owner(path: &str, uid: u32, gid: u32) -> Result<(), String> {
     shamar::profile_fs::set_tree_owner(std::path::Path::new(path), uid, gid)
         .map_err(|error| error.to_string())
+}
+
+pub(super) fn set_tree_owner_with_retry(path: &str, uid: u32, gid: u32) -> Result<(), String> {
+    let mut last_error = String::new();
+    for attempt in 0..10 {
+        match set_tree_owner(path, uid, gid) {
+            Ok(()) => return Ok(()),
+            Err(error) => last_error = error,
+        }
+        if attempt < 9 {
+            thread::sleep(Duration::from_millis(250));
+        }
+    }
+    Err(last_error)
 }
 
 pub(super) fn lock_all_profiles() -> Result<(), String> {
