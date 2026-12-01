@@ -21,17 +21,19 @@ Google Chrome's official Linux download is available from [Google](https://suppo
 Then install the downloaded file and add your desktop account to the Shamar group:
 
 ```sh
-sudo apt install ./shamar_1.2.2+*_amd64.deb
+sudo apt install ./shamar_1.2.3+*_amd64.deb
 sudo usermod -aG shamar "$USER"
 ```
 
 If apt prints an `_apt` unsandboxed notice because the package is in your private Downloads folder, move the `.deb` to `/tmp` and install it from there. If apt prints `/usr/bin/apt_hook_ubuntu_virt: not found`, that message comes from a broken APT hook on the computer, not from Shamar.
 
-Sign out and back in, then create Shamar's folders:
+Create Shamar's folders:
 
 ```sh
 sudo shamar-admin init
 ```
+
+Shamar checks current group membership when the app connects, so adding your account to the `shamar` group does not require signing out or restarting the PC.
 
 The package starts the background service. It installs a separate PAM file at `/etc/pam.d/shamar` and leaves Ubuntu's shared login settings alone.
 
@@ -50,7 +52,7 @@ cargo build --release
 sudo make install
 ```
 
-The source installer adds the account that ran `sudo` to the Shamar group. Sign out and back in before opening Shamar.
+The source installer adds the account that ran `sudo` to the Shamar group. Shamar checks current group membership when the app connects, so you can open it without signing out.
 
 ## Add a profile
 
@@ -113,7 +115,7 @@ sudo apt purge shamar
 sudo gpasswd -d "$USER" shamar
 ```
 
-Sign out and back in for the group change to take effect. Package removal stops and disables `shamar.service`.
+Package removal stops and disables `shamar.service`. Other apps already running may keep the old group list until they restart.
 
 APT may offer to remove `libpam-google-authenticator` afterward if no other package uses it. Run `sudo apt autoremove` only if you want APT to remove those unused dependencies too.
 
