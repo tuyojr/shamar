@@ -1,6 +1,7 @@
 use super::Peer;
 use shamar::linux;
 use shamar::{CONFIG_PATH, SessionInfo, read_config};
+use std::collections::HashSet;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::thread;
@@ -137,33 +138,77 @@ pub(super) fn set_tree_owner_with_retry(path: &str, uid: u32, gid: u32) -> Resul
     Err(last_error)
 }
 
-pub(super) fn lock_all_profiles() -> Result<(), String> {
-    require_root()?;
-    let config = match read_config() {
-        Ok(config) => config,
-        Err(_) if !std::path::Path::new(CONFIG_PATH).exists() => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    let mut failures = Vec::new();
-    for profile in config.profiles {
-        match user_ids(&profile.pam_user) {
-            Ok((uid, gid)) => {
-                if let Err(error) = set_tree_owner(&profile.data_dir, uid, gid) {
-                    eprintln!("Could not lock profile {}: {error}", profile.id);
-                    failures.push(profile.id);
-                }
-            }
-            Err(error) => {
-                eprintln!("Could not lock profile {}: {error}", profile.id);
-                failures.push(profile.id);
-            }
-        }
+pub(super) fn set_tree_owner_with_root_fallback(
+    path: &str,
+    uid: u32,
+    gid: u32,
+) -> Result<(), String> {
+    match set_tree_owner_with_retry(path, uid, gid) {
+        Ok(()) => Ok(()),
+        Err(lock_error) => match set_tree_owner_with_retry(path, 0, 0) {
+            Ok(()) => Err(format!(
+                "Could not lock the profile to its account: {lock_error}; profile was secured to root and disabled"
+            )),
+            Err(root_error) => Err(format!(
+                "Could not lock the profile: {lock_error}; root fallback failed: {root_error}"
+            )),
+        },
     }
+}
+
+pub(super) fn lock_all_profiles() -> Result<(), String> {
+    let mut failures = lock_profiles_on_startup()?.into_iter().collect::<Vec<_>>();
+    failures.sort_unstable();
     if failures.is_empty() {
         Ok(())
     } else {
         Err(format!("Could not lock profiles: {}", failures.join(", ")))
     }
+}
+
+pub(super) fn lock_profiles_on_startup() -> Result<HashSet<String>, String> {
+    require_root()?;
+    let config = match read_config() {
+        Ok(config) => config,
+        Err(_) if !std::path::Path::new(CONFIG_PATH).exists() => return Ok(HashSet::new()),
+        Err(error) => return Err(error),
+    };
+    let mut failures = HashSet::new();
+    for profile in config.profiles {
+        match user_ids(&profile.pam_user) {
+            Ok((uid, gid)) => {
+                if let Err(error) = set_tree_owner(&profile.data_dir, uid, gid) {
+                    match set_tree_owner(&profile.data_dir, 0, 0) {
+                        Ok(()) => eprintln!(
+                            "Could not lock profile {} to its account: {error}; locked to root and disabled",
+                            profile.id
+                        ),
+                        Err(root_error) => eprintln!(
+                            "Could not lock profile {} to its account: {error}; root fallback also failed: {root_error}; profile disabled",
+                            profile.id
+                        ),
+                    }
+                    failures.insert(profile.id);
+                }
+            }
+            Err(error) => {
+                let fallback = set_tree_owner(&profile.data_dir, 0, 0);
+                if let Err(lock_error) = fallback {
+                    eprintln!(
+                        "Could not lock profile {}: account lookup failed: {error}; root fallback also failed: {lock_error}; profile disabled",
+                        profile.id
+                    );
+                } else {
+                    eprintln!(
+                        "Could not use the profile account for {}: {error}; profile was locked to root and disabled",
+                        profile.id
+                    );
+                }
+                failures.insert(profile.id);
+            }
+        }
+    }
+    Ok(failures)
 }
 pub(super) fn require_root() -> Result<(), String> {
     if linux::effective_uid() != 0 {
