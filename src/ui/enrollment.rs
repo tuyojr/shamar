@@ -47,7 +47,9 @@ fn show_add_profile(parent: &gtk::ApplicationWindow, main_widgets: WindowWidgets
     title.set_xalign(0.0);
     heading.append(&logo);
     heading.append(&title);
-    let intro = gtk::Label::new(Some("Choose a name and browser, then link your authenticator."));
+    let intro = gtk::Label::new(Some(
+        "Choose a name and browser, then link your authenticator.",
+    ));
     intro.set_xalign(0.0);
     intro.set_wrap(true);
 
@@ -170,7 +172,9 @@ impl EnrollmentWindow {
         }
 
         self.profile.set_sensitive(false);
-        self.profile.status.set_text("Waiting for administrator approval…");
+        self.profile
+            .status
+            .set_text("Waiting for administrator approval…");
         self.scan.reset();
         self.scan.status.set_text("Preparing your scan code…");
         self.scan.spinner.start();
@@ -228,9 +232,9 @@ impl EnrollmentWindow {
                 self.scan.code.set_sensitive(true);
                 self.scan.verify.set_sensitive(true);
                 self.scan.cancel.set_sensitive(true);
-                self.scan.status.set_text(
-                    "That code did not match. Check your phone’s time and try again.",
-                );
+                self.scan
+                    .status
+                    .set_text("That code did not match. Check your phone’s time and try again.");
                 glib::ControlFlow::Continue
             }
             Event::Finished(Ok(result)) => {
@@ -304,7 +308,9 @@ impl EnrollmentWindow {
         let unlock_copy = Zeroizing::new(value.to_string());
         let controller = self.controller.borrow();
         let Some(controller) = controller.as_ref() else {
-            self.scan.status.set_text("Profile setup has stopped. Try again.");
+            self.scan
+                .status
+                .set_text("Profile setup has stopped. Try again.");
             return;
         };
         match controller.submit(value) {
