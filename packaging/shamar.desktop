@@ -2,7 +2,7 @@
 Name=Shamar
 Comment=Open a Chromium profile with an authenticator code
 Exec=/usr/bin/shamar
-Icon=web-browser
+Icon=shamar
 Terminal=false
 Type=Application
 Categories=Utility;Security;
