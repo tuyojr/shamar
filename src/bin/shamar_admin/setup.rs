@@ -4,7 +4,7 @@ use super::config::{
 };
 use super::filesystem::set_owner_recursive;
 use shamar::{Browser, CONFIG_PATH, Config, Profile, valid_id, valid_profile_name};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -13,8 +13,10 @@ const SECRET_DIR: &str = "/etc/shamar/secrets";
 struct ProfileSetupCleanup {
     pam_user: String,
     home: PathBuf,
+    data_dir: PathBuf,
     secret_path: PathBuf,
     home_created: bool,
+    preserve_data: bool,
     secret_may_exist: bool,
     committed: bool,
 }
@@ -30,13 +32,35 @@ impl Drop for ProfileSetupCleanup {
         {
             eprintln!("shamar-admin: could not remove setup secret: {error}");
         }
-        if self.home_created
-            && let Err(error) = std::fs::remove_dir_all(&self.home)
-        {
-            eprintln!("shamar-admin: could not remove setup folder: {error}");
-        }
-        if let Err(error) = run("/usr/sbin/userdel", &[&self.pam_user]) {
+        let safe_to_remove_user = if self.preserve_data {
+            match shamar::profile_fs::set_tree_owner(&self.data_dir, 0, 0)
+                .and_then(|()| shamar::profile_fs::set_directory_owner(&self.home, 0, 0, 0o711))
+            {
+                Ok(()) => true,
+                Err(error) => {
+                    eprintln!("shamar-admin: could not lock saved profile data: {error}");
+                    false
+                }
+            }
+        } else if self.home_created {
+            match std::fs::remove_dir_all(&self.home) {
+                Ok(()) => true,
+                Err(error) => {
+                    eprintln!("shamar-admin: could not remove setup folder: {error}");
+                    false
+                }
+            }
+        } else {
+            true
+        };
+        if safe_to_remove_user && let Err(error) = run("/usr/sbin/userdel", &[&self.pam_user]) {
             eprintln!("shamar-admin: could not remove setup account: {error}");
+        }
+        if safe_to_remove_user
+            && group_exists(&self.pam_user).unwrap_or(false)
+            && let Err(error) = run("/usr/sbin/groupdel", &[&self.pam_user])
+        {
+            eprintln!("shamar-admin: could not remove setup group: {error}");
         }
     }
 }
@@ -97,12 +121,13 @@ pub(super) fn add_profile(
     let home = profile_root.join(id);
     let data_dir = home.join("data");
     let secret_path = PathBuf::from(format!("{SECRET_DIR}/{pam_user}.google_authenticator"));
-    if path_exists(&home)? || path_exists(&secret_path)? {
+    if path_exists(&secret_path)? {
         return Err(
-            "Old profile setup files already exist. Ask an administrator to check Shamar."
+            "Old authenticator settings already exist. Ask an administrator to check Shamar."
                 .to_owned(),
         );
     }
+    let reuse_data = validate_saved_profile_data(&home, &data_dir)?;
     run(
         "/usr/sbin/useradd",
         &[
@@ -119,23 +144,52 @@ pub(super) fn add_profile(
     let mut cleanup = ProfileSetupCleanup {
         pam_user: pam_user.clone(),
         home: home.clone(),
+        data_dir: data_dir.clone(),
         secret_path: secret_path.clone(),
         home_created: false,
+        preserve_data: reuse_data,
         secret_may_exist: false,
         committed: false,
     };
-    std::fs::create_dir(&home).map_err(|error| error.to_string())?;
-    cleanup.home_created = true;
-    std::fs::create_dir(&data_dir).map_err(|error| error.to_string())?;
-    set_owner_recursive(&home, &pam_user)?;
-    shamar::profile_fs::set_directory_owner(&home, 0, 0, 0o711)
-        .map_err(|error| error.to_string())?;
+    if !reuse_data {
+        std::fs::create_dir(&home).map_err(|error| {
+            format!(
+                "Could not create profile folder {}: {error}",
+                home.display()
+            )
+        })?;
+        cleanup.home_created = true;
+        std::fs::create_dir(&data_dir).map_err(|error| {
+            format!(
+                "Could not create profile data folder {}: {error}",
+                data_dir.display()
+            )
+        })?;
+    }
+    set_owner_recursive(&home, &pam_user).map_err(|error| {
+        format!(
+            "Could not set the profile account on {}: {error}",
+            home.display()
+        )
+    })?;
+    shamar::profile_fs::set_directory_owner(&home, 0, 0, 0o711).map_err(|error| {
+        format!(
+            "Could not secure the profile folder {}: {error}",
+            home.display()
+        )
+    })?;
 
     cleanup.secret_may_exist = true;
     generate_authenticator(secret_path.to_str().ok_or("Invalid secret path.")?, name)?;
     // PAM must update this file after a code is used, including recovery codes.
-    std::fs::set_permissions(&secret_path, std::fs::Permissions::from_mode(0o600))
-        .map_err(|error| error.to_string())?;
+    std::fs::set_permissions(&secret_path, std::fs::Permissions::from_mode(0o600)).map_err(
+        |error| {
+            format!(
+                "Could not protect authenticator settings {}: {error}",
+                secret_path.display()
+            )
+        },
+    )?;
 
     config.profiles.push(Profile {
         id: id.to_owned(),
@@ -149,7 +203,7 @@ pub(super) fn add_profile(
             .to_owned(),
         profile_dir: "Default".to_owned(),
     });
-    write_config(&config)?;
+    write_config(&config).map_err(|error| format!("Could not save profile settings: {error}"))?;
     cleanup.committed = true;
     println!("Profile added. Scan the Shamar QR code with your authenticator app.");
     println!("Keep the one-time recovery codes somewhere away from this computer.");
@@ -162,6 +216,8 @@ pub(super) fn generate_authenticator(secret_path: &str, label: &str) -> Result<(
     let status = Command::new("/usr/bin/google-authenticator")
         .args([
             "--time-based",
+            // Keep the default 30-second tolerance without asking a second question.
+            "--window-size=3",
             "--disallow-reuse",
             "--rate-limit=3",
             "--rate-time=30",
@@ -180,6 +236,83 @@ pub(super) fn generate_authenticator(secret_path: &str, label: &str) -> Result<(
     } else {
         Err("The authenticator setup did not finish.".to_owned())
     }
+}
+
+pub(super) fn remove_profile(id: &str) -> Result<(), String> {
+    if !valid_id(id) {
+        return Err("Use a short ID with lowercase letters, numbers, and hyphens.".to_owned());
+    }
+    let mut config = load_or_empty_config()?;
+    let profile = take_profile(&mut config, id)?;
+    super::filesystem::ensure_browser_closed(profile.desktop_uid)?;
+
+    let data_dir = Path::new(&profile.data_dir);
+    shamar::profile_fs::set_tree_owner(data_dir, 0, 0).map_err(|error| {
+        format!(
+            "Could not lock profile data {}: {error}",
+            data_dir.display()
+        )
+    })?;
+    let home = data_dir
+        .parent()
+        .ok_or_else(|| "The profile folder is invalid.".to_owned())?;
+    shamar::profile_fs::set_directory_owner(home, 0, 0, 0o711)
+        .map_err(|error| format!("Could not lock profile folder {}: {error}", home.display()))?;
+
+    let secret_path = PathBuf::from(format!(
+        "{SECRET_DIR}/{}.google_authenticator",
+        profile.pam_user
+    ));
+    match std::fs::remove_file(&secret_path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(format!("Could not remove authenticator settings: {error}"));
+        }
+    }
+    if user_exists(&profile.pam_user)? {
+        run("/usr/sbin/userdel", &[&profile.pam_user])?;
+    }
+    if group_exists(&profile.pam_user)? {
+        run("/usr/sbin/groupdel", &[&profile.pam_user])?;
+    }
+    write_config(&config).map_err(|error| format!("Could not save profile removal: {error}"))?;
+    println!("Profile removed. Its browser data is locked and kept for a later setup.");
+    Ok(())
+}
+
+fn take_profile(config: &mut Config, id: &str) -> Result<Profile, String> {
+    let index = config
+        .profiles
+        .iter()
+        .position(|profile| profile.id == id)
+        .ok_or_else(|| "That Shamar profile does not exist.".to_owned())?;
+    Ok(config.profiles.remove(index))
+}
+
+fn validate_saved_profile_data(home: &Path, data_dir: &Path) -> Result<bool, String> {
+    let home_exists = path_exists(home)?;
+    let data_exists = path_exists(data_dir)?;
+    if !home_exists && !data_exists {
+        return Ok(false);
+    }
+    let home_metadata = std::fs::symlink_metadata(home)
+        .map_err(|error| format!("Could not check saved profile folder: {error}"))?;
+    let data_metadata = std::fs::symlink_metadata(data_dir)
+        .map_err(|error| format!("Could not check saved profile data: {error}"))?;
+    if !home_metadata.file_type().is_dir()
+        || !data_metadata.file_type().is_dir()
+        || home_metadata.uid() != 0
+        || data_metadata.uid() != 0
+        || home_metadata.mode() & 0o022 != 0
+        || data_metadata.mode() & 0o022 != 0
+    {
+        return Err(
+            "Saved profile data is not safely locked. Ask an administrator to check Shamar."
+                .to_owned(),
+        );
+    }
+    Ok(true)
 }
 
 fn path_exists(path: &Path) -> Result<bool, String> {
