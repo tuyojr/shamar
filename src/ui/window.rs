@@ -16,8 +16,8 @@ pub(super) fn build(app: &gtk::Application) {
     let window = gtk::ApplicationWindow::builder()
         .application(app)
         .title("Shamar")
-        .default_width(390)
-        .default_height(310)
+        .default_width(410)
+        .default_height(370)
         .resizable(false)
         .build();
 
@@ -27,9 +27,17 @@ pub(super) fn build(app: &gtk::Application) {
     content.set_margin_start(22);
     content.set_margin_end(22);
 
-    let title = gtk::Label::new(Some("Open a protected Chromium profile"));
-    title.add_css_class("title-2");
+    let heading = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    heading.set_valign(gtk::Align::Center);
+    let logo = gtk::Image::from_file(logo_path());
+    logo.set_pixel_size(46);
+    let title = gtk::Label::new(Some("Shamar"));
+    title.add_css_class("title-1");
     title.set_xalign(0.0);
+    heading.append(&logo);
+    heading.append(&title);
+    let subtitle = gtk::Label::new(Some("Open a protected browser profile"));
+    subtitle.set_xalign(0.0);
 
     let (profile_picker, initial_message, has_profiles) = profiles::load_picker();
     let code = create_code_entry();
@@ -39,6 +47,7 @@ pub(super) fn build(app: &gtk::Application) {
 
     let lock_button = gtk::Button::with_label("Lock now");
     lock_button.set_sensitive(false);
+    let add_button = gtk::Button::with_label("Add profile");
     let status = create_status(initial_message, has_profiles);
     let widgets = WindowWidgets {
         profile_picker,
@@ -50,16 +59,29 @@ pub(super) fn build(app: &gtk::Application) {
 
     actions::connect_open(&open_button, &widgets);
     actions::connect_lock(&widgets.lock_button, &widgets);
+    super::enrollment::connect_add_profile(&add_button, &window, &widgets);
     monitor::start(&widgets);
 
-    content.append(&title);
+    content.append(&heading);
+    content.append(&subtitle);
     content.append(&widgets.profile_picker);
     content.append(&widgets.code);
     content.append(&open_button);
     content.append(&widgets.lock_button);
+    content.append(&add_button);
     content.append(&widgets.status);
     window.set_child(Some(&content));
     window.present();
+}
+
+pub(super) fn logo_path() -> &'static str {
+    const INSTALLED: &str = "/usr/share/icons/hicolor/512x512/apps/shamar.png";
+    const WORKSPACE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/shamar.png");
+    if std::path::Path::new(INSTALLED).is_file() {
+        INSTALLED
+    } else {
+        WORKSPACE
+    }
 }
 
 fn create_code_entry() -> gtk::Entry {
@@ -77,7 +99,7 @@ fn create_status(initial_message: Option<String>, has_profiles: bool) -> gtk::La
     if let Some(message) = initial_message {
         label.set_text(&message);
     } else if !has_profiles {
-        label.set_text("No profiles yet. Ask an administrator to add one.");
+        label.set_text("No profiles yet. Add one to get started.");
     }
     label.set_xalign(0.0);
     label.set_wrap(true);
