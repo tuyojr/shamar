@@ -67,8 +67,9 @@ fn saved_profile_validation_accepts_a_missing_profile() {
     let home = temp.0.join("work");
     let data_dir = home.join("data");
 
-    assert!(!validate_saved_profile_data(&home, &data_dir, "work", 1000)
-        .expect("check missing data"));
+    assert!(
+        !validate_saved_profile_data(&home, &data_dir, "work", 1000).expect("check missing data")
+    );
 }
 
 #[test]

@@ -347,11 +347,9 @@ fn validate_saved_profile_data(
                 .to_owned(),
         );
     }
-    let saved_uid = read_saved_owner(id)?
-        .ok_or_else(|| {
-            "Saved profile data has no owner record. Ask an administrator to check Shamar."
-                .to_owned()
-        })?;
+    let saved_uid = read_saved_owner(id)?.ok_or_else(|| {
+        "Saved profile data has no owner record. Ask an administrator to check Shamar.".to_owned()
+    })?;
     if !saved_owner_matches(saved_uid, desktop_uid) {
         return Err(saved_owner_mismatch().to_owned());
     }
@@ -419,7 +417,9 @@ fn ensure_saved_owner_directory() -> Result<(), String> {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => {
-            return Err(format!("Could not create saved profile owner folder: {error}"));
+            return Err(format!(
+                "Could not create saved profile owner folder: {error}"
+            ));
         }
     }
     let metadata = std::fs::symlink_metadata(path)
