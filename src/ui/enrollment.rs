@@ -389,7 +389,7 @@ struct ScanForm {
     qr_slot: gtk::Box,
     code: gtk::Entry,
     verify: gtk::Button,
-    recovery_codes: gtk::Label,
+    recovery_codes: gtk::TextView,
     open_profile: gtk::Button,
     cancel: gtk::Button,
     status: gtk::Label,
@@ -413,9 +413,12 @@ impl ScanForm {
         let verify = gtk::Button::with_label("Verify and open profile");
         verify.add_css_class("suggested-action");
         verify.set_sensitive(false);
-        let recovery_codes = wrapped_label("");
+        let recovery_codes = gtk::TextView::new();
         recovery_codes.set_monospace(true);
-        recovery_codes.set_selectable(true);
+        recovery_codes.set_editable(false);
+        recovery_codes.set_cursor_visible(false);
+        recovery_codes.set_wrap_mode(gtk::WrapMode::WordChar);
+        recovery_codes.set_size_request(-1, 130);
         recovery_codes.set_visible(false);
         let open_profile = gtk::Button::with_label("Finish and open profile");
         open_profile.add_css_class("suggested-action");
@@ -453,18 +456,18 @@ impl ScanForm {
         self.verify.set_sensitive(false);
         self.verify.set_visible(true);
         self.cancel.set_sensitive(true);
-        self.recovery_codes.set_text("");
+        self.recovery_codes.buffer().set_text("");
         self.recovery_codes.set_visible(false);
         self.open_profile.set_visible(false);
     }
 
     fn show_recovery_codes(&self, codes: &[String]) {
         if codes.is_empty() {
-            self.recovery_codes.set_text(
+            self.recovery_codes.buffer().set_text(
                 "Recovery codes were not returned. Keep access to your authenticator app.",
             );
         } else {
-            self.recovery_codes.set_text(&codes.join("\n"));
+            self.recovery_codes.buffer().set_text(&codes.join("\n"));
         }
         if let Some(child) = self.qr_slot.first_child() {
             self.qr_slot.remove(&child);
