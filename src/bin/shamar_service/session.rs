@@ -1,7 +1,7 @@
 use super::Peer;
-use super::system::{TreeLockOutcome, set_tree_owner_with_root_fallback};
+use super::system::{TreeLockOutcome, set_tree_owner_to_root, set_tree_owner_with_root_fallback};
 use shamar::linux;
-use shamar::{IDLE_LIMIT_MS, Profile, Response};
+use shamar::{IDLE_LIMIT_MS, Profile, Response, read_config};
 use std::collections::{HashMap, HashSet};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -129,12 +129,19 @@ pub(super) fn supervise_session(
         std::process::exit(1);
     }
 
-    match set_tree_owner_with_root_fallback(&profile.data_dir, owner.0, owner.1) {
+    match relock_finished_session(&profile, owner) {
         TreeLockOutcome::ProfileAccount => {}
         TreeLockOutcome::RootFallback { account_error } => {
             state.mark_profile_unavailable(&profile.id);
             eprintln!(
                 "shamar-service: profile {} at {} was secured to root and disabled after relock failed: {account_error}",
+                profile.id, profile.data_dir
+            );
+        }
+        TreeLockOutcome::HardLinksLocked { account_error } => {
+            state.mark_profile_unavailable(&profile.id);
+            eprintln!(
+                "shamar-service: profile {} at {} was secured to root and disabled because it contains hard-linked files: {account_error}",
                 profile.id, profile.data_dir
             );
         }
@@ -153,6 +160,37 @@ pub(super) fn supervise_session(
     if let Ok(mut active) = state.active.lock() {
         active.remove(&profile.id);
     }
+}
+
+fn relock_finished_session(profile: &Profile, owner: (u32, u32)) -> TreeLockOutcome {
+    let _profile_lock = match shamar::config_lock::ProfileOperationLock::shared() {
+        Ok(lock) => lock,
+        Err(error) => {
+            return set_tree_owner_to_root(
+                &profile.data_dir,
+                format!("could not coordinate final profile lock: {error}"),
+            );
+        }
+    };
+    let still_configured = read_config().is_ok_and(|config| profile_is_current(&config, profile));
+    let current_owner = super::system::user_ids(&profile.pam_user).ok();
+    if still_configured && current_owner == Some(owner) {
+        set_tree_owner_with_root_fallback(&profile.data_dir, owner.0, owner.1)
+    } else {
+        set_tree_owner_to_root(
+            &profile.data_dir,
+            "profile was removed or its account changed before it closed".to_owned(),
+        )
+    }
+}
+
+fn profile_is_current(config: &shamar::Config, profile: &Profile) -> bool {
+    config.profiles.iter().any(|current| {
+        current.id == profile.id
+            && current.pam_user == profile.pam_user
+            && current.data_dir == profile.data_dir
+            && current.desktop_uid == profile.desktop_uid
+    })
 }
 
 pub(super) fn session_should_lock(session: &ActiveSession, now: Instant) -> bool {
