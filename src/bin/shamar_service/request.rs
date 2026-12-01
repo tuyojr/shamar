@@ -180,8 +180,9 @@ pub(super) fn read_ready_request(
             ));
         }
         if bytes.capacity() < MAX_IPC_BYTES + 1 {
+            let additional = MAX_IPC_BYTES + 1 - bytes.len();
             bytes
-                .try_reserve_exact(MAX_IPC_BYTES + 1 - bytes.len())
+                .try_reserve_exact(additional)
                 .map_err(std::io::Error::other)?;
         }
         let remaining = MAX_IPC_BYTES.saturating_add(1).saturating_sub(bytes.len());
