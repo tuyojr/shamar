@@ -61,6 +61,12 @@ pub(super) fn caller_details(peer: Peer) -> Result<CallerDetails, String> {
     Ok(CallerDetails { name, home, groups })
 }
 
+pub(super) fn peer_is_shamar_member(peer: Peer) -> Result<bool, String> {
+    let caller = caller_details(peer)?;
+    let shamar_gid = gid_for_name("shamar")?;
+    Ok(caller.groups.contains(&shamar_gid))
+}
+
 pub(super) fn group_ids_for_user(
     group_file: &str,
     username: &str,
