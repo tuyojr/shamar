@@ -153,9 +153,7 @@ fn run_setup(
     };
     if !prompt_ready {
         drop_shared_stdin(shared_stdin);
-        if let Err(error) = child_result(&mut child, stderr) {
-            return Err(error);
-        }
+        child_result(&mut child, stderr)?;
         return Err(if cancelled.load(Ordering::Acquire) {
             "Profile setup was cancelled.".to_owned()
         } else {
