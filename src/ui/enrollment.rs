@@ -292,7 +292,7 @@ impl EnrollmentWindow {
                     &profile_id,
                 ) {
                     Ok(true) => "Profile added. Enter a new authenticator code to open it.".to_owned(),
-                    Ok(false) => "Profile added, but unavailable to this account. Sign out and back in if it was just added to shamar; otherwise ask an administrator to check the profile owner.".to_owned(),
+                    Ok(false) => "Profile added, but Shamar did not list it for this desktop account. Ask an administrator to check the profile setup.".to_owned(),
                     Err(message) => message,
                 };
                 view.main_widgets.status.set_text(&message);
