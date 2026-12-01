@@ -6,6 +6,8 @@ use std::path::Path;
 use std::process::Command;
 
 pub(super) fn list_profiles() -> Result<(), String> {
+    let _profile_lock = shamar::config_lock::ProfileOperationLock::shared()
+        .map_err(|_| "Could not check profile settings safely.".to_owned())?;
     let config = load_or_empty_config()?;
     if config.profiles.is_empty() {
         println!("No Shamar profiles yet.");
