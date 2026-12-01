@@ -163,7 +163,11 @@ fn serve_connections(
         poll_fds.clear();
         poll_fds.push(libc::pollfd {
             fd: listener.as_raw_fd(),
-            events: libc::POLLIN,
+            events: if pending_queue_has_room(pending.len()) {
+                libc::POLLIN
+            } else {
+                0
+            },
             revents: 0,
         });
         poll_fds.extend(pending.iter().map(|connection| libc::pollfd {
@@ -173,21 +177,18 @@ fn serve_connections(
         }));
 
         let polled_pending_count = pending.len();
-        // SAFETY: the vector contains initialized pollfd entries and stays alive and
-        // unchanged for the duration of poll; the call only updates their revents fields.
-        let ready = unsafe {
-            libc::poll(
-                poll_fds.as_mut_ptr(),
-                poll_fds.len() as libc::nfds_t,
-                poll_timeout(&pending),
-            )
-        };
-        if ready < 0 {
-            let error = std::io::Error::last_os_error();
-            if error.kind() == std::io::ErrorKind::Interrupted {
-                continue;
+        let ready = linux::poll(&mut poll_fds, poll_timeout(&pending));
+        let ready = match ready {
+            Ok(ready) => ready,
+            Err(error) => {
+                if error.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(format!("Could not wait for service requests: {error}"));
             }
-            return Err(format!("Could not wait for service requests: {error}"));
+        };
+        if ready == 0 {
+            continue;
         }
 
         let listener_events = poll_fds[0].revents;
@@ -202,10 +203,11 @@ fn serve_connections(
             if poll_fds[index + 1].revents == 0 {
                 continue;
             }
-            match read_ready_request(
-                &mut pending[index].stream,
-                &mut pending[index].request_bytes,
-            ) {
+            let read_result = {
+                let connection = &mut pending[index];
+                read_ready_request(&mut connection.stream, &mut connection.request_bytes)
+            };
+            match read_result {
                 Ok(false) => {}
                 Err(_) => {
                     pending.swap_remove(index);
@@ -233,12 +235,19 @@ fn poll_timeout(pending: &[PendingConnection]) -> libc::c_int {
         .unwrap_or(-1)
 }
 
+pub(super) fn pending_queue_has_room(pending_count: usize) -> bool {
+    pending_count < CONNECTION_QUEUE
+}
+
 fn accept_connections(
     listener: &UnixListener,
     pending: &mut Vec<PendingConnection>,
     limiter: &Arc<ConnectionLimiter>,
 ) {
     for _ in 0..CONNECTION_QUEUE {
+        if !pending_queue_has_room(pending.len()) {
+            return;
+        }
         let (stream, _) = match listener.accept() {
             Ok(connection) => connection,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return,
@@ -248,9 +257,6 @@ fn accept_connections(
                 return;
             }
         };
-        if pending.len() >= CONNECTION_QUEUE {
-            continue;
-        }
         if let Err(error) = stream.set_nonblocking(true) {
             eprintln!("shamar-service: could not prepare socket: {error}");
             continue;
@@ -277,7 +283,7 @@ fn accept_connections(
 }
 
 fn dispatch_connection(
-    mut pending: PendingConnection,
+    pending: PendingConnection,
     sender: &mpsc::SyncSender<WorkerConnection>,
 ) -> Result<(), String> {
     pending
@@ -302,7 +308,7 @@ fn dispatch_connection(
     }
 }
 
-fn reject_nonblocking(mut stream: UnixStream, message: &str) {
+fn reject_nonblocking(stream: UnixStream, message: &str) {
     if stream.set_nonblocking(false).is_ok() {
         reject_connection(stream, message);
     }
