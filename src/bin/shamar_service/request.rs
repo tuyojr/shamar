@@ -65,7 +65,7 @@ pub(super) fn handle_request(request: Request, peer: Peer, state: &Arc<ServiceSt
     }
 }
 
-fn request_uses_profile_lock(request: &Request) -> bool {
+pub(super) fn request_uses_profile_lock(request: &Request) -> bool {
     !matches!(request, Request::Heartbeat { .. } | Request::Lock { .. })
 }
 
