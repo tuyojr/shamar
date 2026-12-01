@@ -1,12 +1,14 @@
 use super::Peer;
 use super::auth::{CodeConversation, valid_code};
-use super::request::{read_ready_request, read_request, reserve_profile};
+use super::request::{profile_display_name, read_ready_request, read_request, reserve_profile};
 use super::server::{ConnectionLimiter, pending_queue_has_room};
 use super::session::{
     ActiveSession, ServiceState, heartbeat, lock_profile_request, session_should_lock,
     terminate_child_group,
 };
-use super::system::{group_ids_for_user, validate_session};
+use super::system::{
+    TreeLockOutcome, group_ids_for_user, set_tree_owner_with_fallback_using, validate_session,
+};
 use pam_client::ConversationHandler;
 use shamar::Browser;
 use shamar::{IDLE_LIMIT_MS, MAX_IPC_BYTES, Profile, Request, Response, SessionInfo};
@@ -183,6 +185,21 @@ fn heartbeat_reports_missing_session_as_locked() {
 }
 
 #[test]
+fn heartbeat_explains_when_an_unavailable_profile_was_secured() {
+    let state = ServiceState {
+        active: Mutex::new(HashMap::new()),
+        busy: Mutex::new(HashSet::new()),
+        unavailable: Mutex::new(HashSet::from(["work".to_owned()])),
+    };
+
+    let response = heartbeat("work", 0, peer(1000), &state);
+
+    assert!(!response.ok);
+    assert!(response.locked);
+    assert!(response.message.contains("disabled until Shamar restarts"));
+}
+
+#[test]
 fn heartbeat_requests_lock_at_the_idle_limit() {
     let session = active_session(1000);
     let state = state_with_session("work", Arc::clone(&session));
@@ -331,6 +348,70 @@ fn unavailable_profile_cannot_be_reserved_again() {
         "That profile could not be locked and is disabled until Shamar restarts."
     );
     assert!(state.busy.lock().expect("lock busy profiles").is_empty());
+}
+
+#[test]
+fn unavailable_profile_name_shows_that_it_needs_a_service_retry() {
+    assert_eq!(profile_display_name("Work", true), "Work (unavailable)");
+    assert_eq!(profile_display_name("Work", false), "Work");
+}
+
+#[test]
+fn tree_lock_fallback_secures_to_root_before_reporting_the_profile_unavailable() {
+    let mut calls = Vec::new();
+    let outcome = set_tree_owner_with_fallback_using("/profile", 2000, 2000, |path, uid, gid| {
+        calls.push((path.to_owned(), uid, gid));
+        if uid == 0 {
+            Ok(())
+        } else {
+            Err("profile owner change failed".to_owned())
+        }
+    });
+
+    assert_eq!(
+        outcome,
+        TreeLockOutcome::RootFallback {
+            account_error: "profile owner change failed".to_owned(),
+        }
+    );
+    assert_eq!(
+        calls,
+        [
+            ("/profile".to_owned(), 2000, 2000),
+            ("/profile".to_owned(), 0, 0)
+        ]
+    );
+}
+
+#[test]
+fn tree_lock_keeps_the_profile_account_when_its_owner_change_succeeds() {
+    let mut calls = Vec::new();
+    let outcome = set_tree_owner_with_fallback_using("/profile", 2000, 2000, |path, uid, gid| {
+        calls.push((path.to_owned(), uid, gid));
+        Ok(())
+    });
+
+    assert_eq!(outcome, TreeLockOutcome::ProfileAccount);
+    assert_eq!(calls, [("/profile".to_owned(), 2000, 2000)]);
+}
+
+#[test]
+fn tree_lock_reports_when_both_profile_and_root_ownership_fail() {
+    let outcome = set_tree_owner_with_fallback_using("/profile", 2000, 2000, |_, uid, _| {
+        Err(if uid == 0 {
+            "root owner change failed".to_owned()
+        } else {
+            "profile owner change failed".to_owned()
+        })
+    });
+
+    assert_eq!(
+        outcome,
+        TreeLockOutcome::Unsecured {
+            account_error: "profile owner change failed".to_owned(),
+            root_error: "root owner change failed".to_owned(),
+        }
+    );
 }
 
 #[test]
