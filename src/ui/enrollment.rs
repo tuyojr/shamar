@@ -1,5 +1,5 @@
 use super::enrollment_process::{self, Controller, Event};
-use super::{actions, profiles};
+use super::profiles;
 use crate::ui::window::WindowWidgets;
 use gtk::glib;
 use gtk::prelude::*;
@@ -73,7 +73,6 @@ fn show_add_profile(parent: &gtk::ApplicationWindow, main_widgets: WindowWidgets
         profile,
         scan,
         controller: RefCell::new(None),
-        pending_code: RefCell::new(None),
         closed: Cell::new(false),
         main_widgets,
     });
@@ -89,7 +88,6 @@ struct EnrollmentWindow {
     profile: ProfileForm,
     scan: ScanForm,
     controller: RefCell<Option<Controller>>,
-    pending_code: RefCell<Option<Zeroizing<String>>>,
     closed: Cell<bool>,
     main_widgets: WindowWidgets,
 }
@@ -128,9 +126,6 @@ impl EnrollmentWindow {
                 let Some(view) = view.upgrade() else {
                     return glib::Propagation::Proceed;
                 };
-                if view.pending_code.borrow().is_some() && view.controller.borrow().is_some() {
-                    return glib::Propagation::Stop;
-                }
                 view.closed.set(true);
                 if let Some(controller) = view.controller.borrow().as_ref() {
                     controller.cancel();
@@ -227,7 +222,6 @@ impl EnrollmentWindow {
                 glib::ControlFlow::Continue
             }
             Event::Rejected => {
-                self.pending_code.borrow_mut().take();
                 self.scan.code.set_text("");
                 self.scan.code.set_sensitive(true);
                 self.scan.verify.set_sensitive(true);
@@ -257,7 +251,6 @@ impl EnrollmentWindow {
     fn finish_error(&self, message: &str) {
         self.scan.spinner.stop();
         self.controller.borrow_mut().take();
-        self.pending_code.borrow_mut().take();
         self.profile.status.set_text(message);
         self.scan.status.set_text(message);
         self.profile.set_sensitive(true);
@@ -282,16 +275,12 @@ impl EnrollmentWindow {
                 let Some(view) = view.upgrade() else {
                     return;
                 };
-                let profile_id = view.profile.id.text().to_string();
-                let code = view.pending_code.borrow_mut().take();
                 view.window.close();
-                if let Some(code) = code {
-                    actions::unlock_profile(&profile_id, code, &view.main_widgets);
-                } else {
-                    view.main_widgets
-                        .status
-                        .set_text("Profile added. Enter a fresh code to open it.");
-                }
+                view.main_widgets.code.set_text("");
+                view.main_widgets
+                    .status
+                    .set_text("Profile added. Enter a new authenticator code to open it.");
+                view.main_widgets.code.grab_focus();
             }
         });
     }
@@ -305,7 +294,6 @@ impl EnrollmentWindow {
             return;
         }
         let value = Zeroizing::new(value);
-        let unlock_copy = Zeroizing::new(value.to_string());
         let controller = self.controller.borrow();
         let Some(controller) = controller.as_ref() else {
             self.scan
@@ -315,7 +303,6 @@ impl EnrollmentWindow {
         };
         match controller.submit(value) {
             Ok(()) => {
-                *self.pending_code.borrow_mut() = Some(unlock_copy);
                 self.scan.code.set_text("");
                 self.scan.code.set_sensitive(false);
                 self.scan.verify.set_sensitive(false);
@@ -410,7 +397,7 @@ impl ScanForm {
         code.set_max_length(6);
         code.set_placeholder_text(Some("6-digit code"));
         code.set_sensitive(false);
-        let verify = gtk::Button::with_label("Verify and open profile");
+        let verify = gtk::Button::with_label("Verify authenticator");
         verify.add_css_class("suggested-action");
         verify.set_sensitive(false);
         let recovery_codes = gtk::TextView::new();
@@ -420,7 +407,7 @@ impl ScanForm {
         recovery_codes.set_wrap_mode(gtk::WrapMode::WordChar);
         recovery_codes.set_size_request(-1, 130);
         recovery_codes.set_visible(false);
-        let open_profile = gtk::Button::with_label("Finish and open profile");
+        let open_profile = gtk::Button::with_label("Finish setup");
         open_profile.add_css_class("suggested-action");
         open_profile.set_visible(false);
         let cancel = gtk::Button::with_label("Cancel");
