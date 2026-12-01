@@ -77,13 +77,26 @@ pub(super) fn add_profile(
             &pam_user,
         ],
     )?;
-    std::fs::create_dir_all(&data_dir).map_err(|error| error.to_string())?;
+    if let Err(error) = std::fs::create_dir(&home) {
+        let _ = run("/usr/sbin/userdel", &[&pam_user]);
+        return Err(error.to_string());
+    }
+    if let Err(error) = std::fs::create_dir(&data_dir) {
+        let _ = std::fs::remove_dir(&home);
+        let _ = run("/usr/sbin/userdel", &[&pam_user]);
+        return Err(error.to_string());
+    }
     set_owner_recursive(&home, &pam_user)?;
     shamar::profile_fs::set_directory_owner(&home, 0, 0, 0o711)
         .map_err(|error| error.to_string())?;
 
     let secret_path = format!("{SECRET_DIR}/{pam_user}.google_authenticator");
-    generate_authenticator(&secret_path, name)?;
+    if let Err(error) = generate_authenticator(&secret_path, name) {
+        let _ = std::fs::remove_file(&secret_path);
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = run("/usr/sbin/userdel", &[&pam_user]);
+        return Err(error);
+    }
     // PAM must update this file after a code is used, including recovery codes.
     std::fs::set_permissions(&secret_path, std::fs::Permissions::from_mode(0o600))
         .map_err(|error| error.to_string())?;
@@ -122,7 +135,7 @@ pub(super) fn generate_authenticator(secret_path: &str, label: &str) -> Result<(
             &label_arg,
             &secret_arg,
         ])
-        .stdin(Stdio::null())
+        .stdin(Stdio::inherit())
         .status()
         .map_err(|_| "Install libpam-google-authenticator first.".to_owned())?;
     if status.success() {
