@@ -119,16 +119,16 @@ pub(super) fn gid_for_name(group_name: &str) -> Result<u32, String> {
         .map_err(|error| error.to_string())
 }
 
-pub(super) fn set_tree_owner(path: &str, uid: u32, gid: u32) -> Result<(), String> {
-    shamar::profile_fs::set_tree_owner(std::path::Path::new(path), uid, gid)
+pub(super) fn set_tree_owner(path: &str, uid: u32, gid: u32) -> Result<bool, String> {
+    shamar::profile_fs::set_tree_owner_report(std::path::Path::new(path), uid, gid)
         .map_err(|error| error.to_string())
 }
 
-pub(super) fn set_tree_owner_with_retry(path: &str, uid: u32, gid: u32) -> Result<(), String> {
+pub(super) fn set_tree_owner_with_retry(path: &str, uid: u32, gid: u32) -> Result<bool, String> {
     let mut last_error = String::new();
     for attempt in 0..10 {
         match set_tree_owner(path, uid, gid) {
-            Ok(()) => return Ok(()),
+            Ok(hard_links) => return Ok(hard_links),
             Err(error) => last_error = error,
         }
         if attempt < 9 {
@@ -142,6 +142,9 @@ pub(super) fn set_tree_owner_with_retry(path: &str, uid: u32, gid: u32) -> Resul
 pub(super) enum TreeLockOutcome {
     ProfileAccount,
     RootFallback {
+        account_error: String,
+    },
+    HardLinksLocked {
         account_error: String,
     },
     Unsecured {
@@ -158,23 +161,27 @@ pub(super) fn set_tree_owner_with_fallback_using(
     path: &str,
     uid: u32,
     gid: u32,
-    mut set_owner: impl FnMut(&str, u32, u32) -> Result<(), String>,
+    mut set_owner: impl FnMut(&str, u32, u32) -> Result<bool, String>,
 ) -> TreeLockOutcome {
-    match set_owner(path, uid, gid) {
-        Ok(()) => TreeLockOutcome::ProfileAccount,
-        Err(account_error) => match set_owner(path, 0, 0) {
-            Ok(()) => TreeLockOutcome::RootFallback { account_error },
-            Err(root_error) => TreeLockOutcome::Unsecured {
-                account_error,
-                root_error,
-            },
+    let account_error = match set_owner(path, uid, gid) {
+        Ok(false) => return TreeLockOutcome::ProfileAccount,
+        Ok(true) => shamar::profile_fs::HARD_LINKED_FILES_REASON.to_owned(),
+        Err(error) => error,
+    };
+    match set_owner(path, 0, 0) {
+        Ok(true) => TreeLockOutcome::HardLinksLocked { account_error },
+        Ok(false) => TreeLockOutcome::RootFallback { account_error },
+        Err(root_error) => TreeLockOutcome::Unsecured {
+            account_error,
+            root_error,
         },
     }
 }
 
-fn set_tree_owner_to_root(path: &str, account_error: String) -> TreeLockOutcome {
+pub(super) fn set_tree_owner_to_root(path: &str, account_error: String) -> TreeLockOutcome {
     match set_tree_owner_with_retry(path, 0, 0) {
-        Ok(()) => TreeLockOutcome::RootFallback { account_error },
+        Ok(true) => TreeLockOutcome::HardLinksLocked { account_error },
+        Ok(false) => TreeLockOutcome::RootFallback { account_error },
         Err(root_error) => TreeLockOutcome::Unsecured {
             account_error,
             root_error,
@@ -213,6 +220,13 @@ pub(super) fn lock_profiles_on_startup() -> Result<HashSet<String>, String> {
             TreeLockOutcome::RootFallback { account_error } => {
                 eprintln!(
                     "Shamar: profile {} at {} was locked to root and disabled because its profile account could not be used: {account_error}",
+                    profile.id, profile.data_dir
+                );
+                failures.insert(profile.id);
+            }
+            TreeLockOutcome::HardLinksLocked { account_error } => {
+                eprintln!(
+                    "Shamar: profile {} at {} was locked to root and disabled because it contains hard-linked files: {account_error}",
                     profile.id, profile.data_dir
                 );
                 failures.insert(profile.id);
