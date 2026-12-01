@@ -180,6 +180,7 @@ impl EnrollmentWindow {
             profile_id.clone(),
             profile_name.clone(),
             browser.to_string(),
+            self.profile.adopt_saved_data.is_active(),
             events_tx,
         ));
         self.watch_setup(events_rx);
@@ -250,7 +251,16 @@ impl EnrollmentWindow {
     fn finish_error(&self, message: &str) {
         self.scan.spinner.stop();
         self.controller.borrow_mut().take();
-        self.profile.status.set_text(message);
+        if message.contains(shamar::LEGACY_OWNER_CONFIRMATION_PREFIX) {
+            self.profile.adopt_saved_data.set_visible(true);
+            self.profile.status.set_text(
+                "This data was saved before Shamar recorded its owner. Confirm it belongs to this account before reusing it.",
+            );
+        } else {
+            self.profile.adopt_saved_data.set_visible(false);
+            self.profile.adopt_saved_data.set_active(false);
+            self.profile.status.set_text(message);
+        }
         self.scan.status.set_text(message);
         self.profile.set_sensitive(true);
         self.stack.set_visible_child_name("details");
@@ -325,6 +335,7 @@ struct ProfileForm {
     name: gtk::Entry,
     id: gtk::Entry,
     browser: gtk::ComboBoxText,
+    adopt_saved_data: gtk::CheckButton,
     create: gtk::Button,
     status: gtk::Label,
 }
@@ -348,6 +359,10 @@ impl ProfileForm {
         browser.append(Some("flatpak"), "Chromium (Flatpak; all accounts)");
         browser.append(Some("chrome"), "Google Chrome");
         browser.set_active_id(Some("snap"));
+        let adopt_saved_data = gtk::CheckButton::with_label(
+            "I am an administrator and confirm this data belongs to this account",
+        );
+        adopt_saved_data.set_visible(false);
         let status = wrapped_label("");
         let create = gtk::Button::with_label("Continue to scan code");
         create.add_css_class("suggested-action");
@@ -357,6 +372,7 @@ impl ProfileForm {
         root.append(&id);
         root.append(&field("Browser"));
         root.append(&browser);
+        root.append(&adopt_saved_data);
         root.append(&status);
         root.append(&create);
         Self {
@@ -364,6 +380,7 @@ impl ProfileForm {
             name,
             id,
             browser,
+            adopt_saved_data,
             create,
             status,
         }
@@ -373,6 +390,7 @@ impl ProfileForm {
         self.name.set_sensitive(enabled);
         self.id.set_sensitive(enabled);
         self.browser.set_sensitive(enabled);
+        self.adopt_saved_data.set_sensitive(enabled);
         self.create.set_sensitive(enabled);
     }
 }
