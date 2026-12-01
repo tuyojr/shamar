@@ -1,5 +1,6 @@
 use std::fs::File;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 pub(super) fn copy_profile_tree(source: &Path, destination: &Path) -> Result<(), String> {
@@ -65,12 +66,55 @@ pub(super) fn ensure_browser_closed(target_uid: u32) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn ensure_profile_browser_closed(
+    target_uid: u32,
+    profile_data_dir: &Path,
+) -> Result<(), String> {
+    let entries = std::fs::read_dir("/proc").map_err(|error| error.to_string())?;
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().parse::<u32>().is_err() {
+            continue;
+        }
+        let process_directory = match File::open(entry.path()) {
+            Ok(directory) => directory,
+            Err(_) => continue,
+        };
+        let comm = match read_process_file(&process_directory, "comm") {
+            Ok(comm) => comm,
+            Err(_) => continue,
+        };
+        if !is_supported_browser_process(&comm) {
+            continue;
+        }
+        let status = match read_process_file(&process_directory, "status") {
+            Ok(status) => status,
+            Err(_) => continue,
+        };
+        if process_effective_uid(&status) != Some(target_uid) {
+            continue;
+        }
+        let command_line = match read_process_bytes(&process_directory, "cmdline") {
+            Ok(command_line) => command_line,
+            Err(_) => continue,
+        };
+        if process_uses_profile(&command_line, profile_data_dir) {
+            return Err("Close this Shamar profile before removing it.".to_owned());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn read_process_file(
     process_directory: &File,
     file_name: &str,
 ) -> std::io::Result<String> {
     let directory_path = format!("/proc/self/fd/{}", process_directory.as_raw_fd());
     std::fs::read_to_string(Path::new(&directory_path).join(file_name))
+}
+
+fn read_process_bytes(process_directory: &File, file_name: &str) -> std::io::Result<Vec<u8>> {
+    let directory_path = format!("/proc/self/fd/{}", process_directory.as_raw_fd());
+    std::fs::read(Path::new(&directory_path).join(file_name))
 }
 
 fn is_supported_browser_process(comm: &str) -> bool {
@@ -86,6 +130,32 @@ fn process_effective_uid(status: &str) -> Option<u32> {
         .nth(1)?
         .parse()
         .ok()
+}
+
+fn process_uses_profile(command_line: &[u8], profile_data_dir: &Path) -> bool {
+    let path = profile_data_dir.as_os_str().as_bytes();
+    let arguments = command_line.split(|byte| *byte == 0);
+    arguments.clone().any(|argument| {
+        argument
+            .strip_prefix(b"--user-data-dir=")
+            .is_some_and(|value| path_matches(value, path))
+    }) || arguments
+        .clone()
+        .zip(arguments.clone().skip(1))
+        .any(|(key, value)| key == b"--user-data-dir" && path_matches(value, path))
+        || arguments
+            .any(|argument| argument_value(argument).is_some_and(|value| path_matches(value, path)))
+}
+
+fn argument_value(argument: &[u8]) -> Option<&[u8]> {
+    argument
+        .iter()
+        .position(|byte| *byte == b'=')
+        .map(|index| &argument[index + 1..])
+}
+
+fn path_matches(value: &[u8], path: &[u8]) -> bool {
+    value == path || (value.starts_with(path) && value.get(path.len()) == Some(&b'/'))
 }
 
 #[cfg(test)]
