@@ -182,10 +182,10 @@ impl EnrollmentWindow {
             browser.to_string(),
             events_tx,
         ));
-        self.watch_setup(profile_id, events_rx);
+        self.watch_setup(events_rx);
     }
 
-    fn watch_setup(self: &Rc<Self>, profile_id: String, events: mpsc::Receiver<Event>) {
+    fn watch_setup(self: &Rc<Self>, events: mpsc::Receiver<Event>) {
         let view = Rc::clone(self);
         glib::timeout_add_local(Duration::from_millis(100), move || {
             if view.closed.get() {
@@ -193,7 +193,7 @@ impl EnrollmentWindow {
             }
             loop {
                 match events.try_recv() {
-                    Ok(event) => match view.handle_event(&profile_id, event) {
+                    Ok(event) => match view.handle_event(event) {
                         glib::ControlFlow::Continue => {}
                         flow => return flow,
                     },
@@ -208,7 +208,7 @@ impl EnrollmentWindow {
         });
     }
 
-    fn handle_event(&self, profile_id: &str, event: Event) -> glib::ControlFlow {
+    fn handle_event(&self, event: Event) -> glib::ControlFlow {
         match event {
             Event::Ready(qr) => {
                 self.scan.spinner.stop();
@@ -234,7 +234,6 @@ impl EnrollmentWindow {
             Event::Finished(Ok(result)) => {
                 self.scan.spinner.stop();
                 self.controller.borrow_mut().take();
-                profiles::refresh_picker(&self.main_widgets.profile_picker, profile_id);
                 self.scan.show_recovery_codes(&result.recovery_codes);
                 self.scan
                     .status
@@ -275,11 +274,18 @@ impl EnrollmentWindow {
                 let Some(view) = view.upgrade() else {
                     return;
                 };
+                let profile_id = view.profile.id.text().to_string();
                 view.window.close();
                 view.main_widgets.code.set_text("");
-                view.main_widgets
-                    .status
-                    .set_text("Profile added. Enter a new authenticator code to open it.");
+                let message = match profiles::refresh_picker(
+                    &view.main_widgets.profile_picker,
+                    &profile_id,
+                ) {
+                    Ok(true) => "Profile added. Enter a new authenticator code to open it.".to_owned(),
+                    Ok(false) => "Profile added, but unavailable to this account. Sign out and back in if it was just added to shamar; otherwise ask an administrator to check the profile owner.".to_owned(),
+                    Err(message) => message,
+                };
+                view.main_widgets.status.set_text(&message);
                 view.main_widgets.code.grab_focus();
             }
         });
