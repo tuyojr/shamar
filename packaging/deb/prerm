@@ -4,7 +4,7 @@ set -e
 case "${1:-}" in
   remove)
     if [ -d /run/systemd/system ]; then
-      systemctl disable --now shamar.service || true
+      systemctl disable --now shamar.service >/dev/null 2>&1 || true
     fi
     ;;
 esac
