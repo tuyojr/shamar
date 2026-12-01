@@ -1,6 +1,6 @@
 use super::request::{REQUEST_TIMEOUT, handle_connection, read_ready_request};
 use super::session::ServiceState;
-use super::system::{gid_for_name, lock_all_profiles, peer_from_socket, require_root};
+use super::system::{gid_for_name, lock_profiles_on_startup, peer_from_socket, require_root};
 use shamar::linux;
 use shamar::{MAX_IPC_BYTES, Response, SOCKET_PATH};
 use std::collections::{HashMap, HashSet};
@@ -79,7 +79,7 @@ struct PendingConnection {
 
 pub(super) fn run_service() -> Result<(), String> {
     require_root()?;
-    lock_all_profiles()?;
+    let unavailable = lock_profiles_on_startup()?;
 
     let socket_path = std::path::Path::new(SOCKET_PATH);
     std::fs::create_dir_all("/run/shamar").map_err(|error| error.to_string())?;
@@ -105,7 +105,7 @@ pub(super) fn run_service() -> Result<(), String> {
     let state = Arc::new(ServiceState {
         active: Mutex::new(HashMap::new()),
         busy: Mutex::new(HashSet::new()),
-        unavailable: Mutex::new(HashSet::new()),
+        unavailable: Mutex::new(unavailable),
     });
     let limiter = Arc::new(ConnectionLimiter::default());
 
