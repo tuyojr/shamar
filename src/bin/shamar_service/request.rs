@@ -36,12 +36,18 @@ pub(super) fn handle_request(request: Request, peer: Peer, state: &Arc<ServiceSt
         return Response::error("Use the desktop app to open profiles.");
     }
 
-    let _profile_lock = match shamar::config_lock::ProfileOperationLock::try_shared() {
-        Ok(lock) => lock,
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-            return Response::error("An administrator is changing profiles. Try again shortly.");
+    let _profile_lock = if request_uses_profile_lock(&request) {
+        match shamar::config_lock::ProfileOperationLock::try_shared() {
+            Ok(lock) => Some(lock),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                return Response::error(
+                    "An administrator is changing profiles. Try again shortly.",
+                );
+            }
+            Err(_) => return Response::error("Shamar could not check profile access."),
         }
-        Err(_) => return Response::error("Shamar could not check profile access."),
+    } else {
+        None
     };
 
     match request {
@@ -57,6 +63,10 @@ pub(super) fn handle_request(request: Request, peer: Peer, state: &Arc<ServiceSt
         } => heartbeat(&profile_id, idle_ms, peer, state),
         Request::Lock { profile_id } => lock_profile_request(&profile_id, peer, state),
     }
+}
+
+fn request_uses_profile_lock(request: &Request) -> bool {
+    !matches!(request, Request::Heartbeat { .. } | Request::Lock { .. })
 }
 
 fn list_profiles_for_user(peer: Peer, state: &ServiceState) -> Response {
