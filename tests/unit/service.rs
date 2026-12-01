@@ -128,6 +128,16 @@ fn caller_groups_come_from_the_account_record_and_include_socket_gids() {
 }
 
 #[test]
+fn newly_added_group_membership_is_found_without_changing_peer_group_ids() {
+    let group_file = "users:x:1000:\nshamar:x:980:bubba\n";
+
+    let groups = group_ids_for_user(group_file, "bubba", 1000, 1000)
+        .expect("resolve current account group memberships");
+
+    assert!(groups.contains(&980));
+}
+
+#[test]
 fn caller_group_lookup_rejects_a_malformed_matching_group() {
     let result = group_ids_for_user("video:x:not-a-number:alice\n", "alice", 1000, 1000);
 
