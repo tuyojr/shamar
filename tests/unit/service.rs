@@ -1,6 +1,6 @@
 use super::Peer;
 use super::auth::{CodeConversation, valid_code};
-use super::request::{DeadlineReader, read_request, reserve_profile};
+use super::request::{read_ready_request, read_request, reserve_profile};
 use super::server::ConnectionLimiter;
 use super::session::{
     ActiveSession, ServiceState, heartbeat, lock_profile_request, session_should_lock,
@@ -35,6 +35,7 @@ fn state_with_session(id: &str, session: Arc<ActiveSession>) -> ServiceState {
     ServiceState {
         active: Mutex::new(HashMap::from([(id.to_owned(), session)])),
         busy: Mutex::new(HashSet::new()),
+        unavailable: Mutex::new(HashSet::new()),
     }
 }
 
@@ -158,6 +159,7 @@ fn heartbeat_reports_missing_session_as_locked() {
     let state = ServiceState {
         active: Mutex::new(HashMap::new()),
         busy: Mutex::new(HashSet::new()),
+        unavailable: Mutex::new(HashSet::new()),
     };
 
     let response = heartbeat("missing", 0, peer(1000), &state);
@@ -198,28 +200,50 @@ fn a_user_can_request_a_profile_lock_without_waiting_for_its_close() {
 }
 
 #[test]
-fn request_reader_enforces_an_absolute_deadline_for_slow_clients() {
-    let (mut client, mut server) = UnixStream::pair().expect("create local socket pair");
-    let writer = thread::spawn(move || {
-        client.write_all(b"{").expect("send first byte");
-        thread::sleep(Duration::from_millis(100));
-        let _ = client.write_all(b"\"action\":\"list\"}\n");
-    });
+fn idle_nonblocking_request_does_not_wait_for_data() {
+    let (_client, mut server) = UnixStream::pair().expect("create local socket pair");
+    server
+        .set_nonblocking(true)
+        .expect("make server socket nonblocking");
+    let mut bytes = Zeroizing::new(Vec::new());
 
-    let reader = DeadlineReader::until(&mut server, Instant::now() + Duration::from_millis(50));
-    assert!(read_request(reader).is_err());
-    writer.join().expect("finish slow writer");
+    assert!(!read_ready_request(&mut server, &mut bytes).expect("read idle socket"));
+    assert!(bytes.is_empty());
 }
 
 #[test]
-fn request_deadline_includes_time_waiting_in_the_queue() {
-    let (_client, mut server) = UnixStream::pair().expect("create local socket pair");
-    let deadline = Instant::now() + Duration::from_millis(20);
-    thread::sleep(Duration::from_millis(30));
+fn partial_nonblocking_request_waits_for_newline_without_blocking() {
+    let (mut client, mut server) = UnixStream::pair().expect("create local socket pair");
+    server
+        .set_nonblocking(true)
+        .expect("make server socket nonblocking");
+    let mut bytes = Zeroizing::new(Vec::new());
 
-    let reader = DeadlineReader::until(&mut server, deadline);
+    client
+        .write_all(br#"{"action":"list"}"#)
+        .expect("write partial request");
+    assert!(!read_ready_request(&mut server, &mut bytes).expect("read partial request"));
+    assert!(!bytes.is_empty());
 
-    assert!(read_request(reader).is_err());
+    client.write_all(b"\n").expect("finish request line");
+    assert!(read_ready_request(&mut server, &mut bytes).expect("read finished request"));
+    assert_eq!(
+        read_request(bytes.as_slice()).expect("parse complete request"),
+        Request::List
+    );
+}
+
+#[test]
+fn nonblocking_request_reader_rejects_input_over_the_size_limit() {
+    let (mut client, mut server) = UnixStream::pair().expect("create local socket pair");
+    server
+        .set_nonblocking(true)
+        .expect("make server socket nonblocking");
+    let mut bytes = Zeroizing::new(Vec::new());
+    let input = vec![b'a'; MAX_IPC_BYTES + 1];
+    client.write_all(&input).expect("write oversized request");
+
+    assert!(read_ready_request(&mut server, &mut bytes).is_err());
 }
 
 #[test]
@@ -236,6 +260,7 @@ fn profile_owner_is_checked_before_reserving_the_profile() {
     let state = ServiceState {
         active: Mutex::new(HashMap::new()),
         busy: Mutex::new(HashSet::new()),
+        unavailable: Mutex::new(HashSet::new()),
     };
 
     assert!(reserve_profile(&profile, peer(2000), &state).is_err());
@@ -252,17 +277,43 @@ fn profile_owner_is_checked_before_reserving_the_profile() {
 }
 
 #[test]
-fn connection_limit_keeps_one_account_from_using_all_workers() {
+fn unavailable_profile_cannot_be_reserved_again() {
+    let profile = Profile {
+        id: "work".to_owned(),
+        name: "Work".to_owned(),
+        pam_user: "shamar-work".to_owned(),
+        desktop_uid: 1000,
+        browser: Browser::ChromiumSnap,
+        data_dir: "/var/snap/chromium/common/shamar/profiles/work/data".to_owned(),
+        profile_dir: "Default".to_owned(),
+    };
+    let state = ServiceState {
+        active: Mutex::new(HashMap::new()),
+        busy: Mutex::new(HashSet::new()),
+        unavailable: Mutex::new(HashSet::new()),
+    };
+
+    state.mark_profile_unavailable("work");
+    let result = reserve_profile(&profile, peer(1000), &state);
+
+    assert_eq!(
+        result.expect_err("unavailable profile must not be reserved"),
+        "That profile could not be locked and is disabled until Shamar restarts."
+    );
+    assert!(state.busy.lock().expect("lock busy profiles").is_empty());
+}
+
+#[test]
+fn connection_limit_allows_only_one_request_per_account() {
     let limiter = Arc::new(ConnectionLimiter::default());
     let first = limiter.acquire(1000).expect("first request slot");
-    let second = limiter.acquire(1000).expect("second request slot");
 
     assert!(limiter.acquire(1000).is_none());
     let other_account = limiter.acquire(2000).expect("other account request slot");
 
     drop(first);
     assert!(limiter.acquire(1000).is_some());
-    drop((second, other_account));
+    drop(other_account);
 }
 
 #[test]
