@@ -1,21 +1,22 @@
-use super::request::{REQUEST_TIMEOUT, handle_connection};
+use super::request::{REQUEST_TIMEOUT, handle_connection, read_ready_request};
 use super::session::ServiceState;
-use super::system::{gid_for_name, lock_all_profiles, require_root};
+use super::system::{gid_for_name, lock_all_profiles, peer_from_socket, require_root};
 use shamar::linux;
-use shamar::{Response, SOCKET_PATH};
+use shamar::{MAX_IPC_BYTES, Response, SOCKET_PATH};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::mpsc::TrySendError;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 const WORKER_COUNT: usize = 4;
 const CONNECTION_QUEUE: usize = 16;
-const MAX_CONNECTIONS_PER_UID: usize = 2;
+const MAX_CONNECTIONS_PER_UID: usize = 1;
 
 #[derive(Default)]
 pub(super) struct ConnectionLimiter {
@@ -63,7 +64,17 @@ impl Drop for ConnectionPermit {
 struct WorkerConnection {
     stream: UnixStream,
     _permit: ConnectionPermit,
+    peer: super::Peer,
     deadline: Instant,
+    request_bytes: Zeroizing<Vec<u8>>,
+}
+
+struct PendingConnection {
+    stream: UnixStream,
+    _permit: ConnectionPermit,
+    peer: super::Peer,
+    deadline: Instant,
+    request_bytes: Zeroizing<Vec<u8>>,
 }
 
 pub(super) fn run_service() -> Result<(), String> {
@@ -94,6 +105,7 @@ pub(super) fn run_service() -> Result<(), String> {
     let state = Arc::new(ServiceState {
         active: Mutex::new(HashMap::new()),
         busy: Mutex::new(HashSet::new()),
+        unavailable: Mutex::new(HashSet::new()),
     });
     let limiter = Arc::new(ConnectionLimiter::default());
 
@@ -117,50 +129,183 @@ pub(super) fn run_service() -> Result<(), String> {
                     let WorkerConnection {
                         stream,
                         _permit,
+                        peer,
                         deadline,
+                        request_bytes,
                     } = connection;
-                    handle_connection(stream, deadline, Arc::clone(&state));
+                    if deadline <= Instant::now() {
+                        drop(_permit);
+                        continue;
+                    }
+                    handle_connection(stream, request_bytes, peer, Arc::clone(&state));
                     drop(_permit);
                 }
             })
             .map_err(|error| format!("Could not start a request worker: {error}"))?;
     }
 
-    for connection in listener.incoming() {
-        match connection {
-            Ok(stream) => {
-                let uid = match linux::peer_credentials(stream.as_raw_fd()) {
-                    Ok(credentials) => credentials.uid,
-                    Err(error) => {
-                        eprintln!(
-                            "shamar-service: could not read socket peer credentials: {error}"
-                        );
-                        continue;
-                    }
-                };
-                let Some(permit) = limiter.acquire(uid) else {
-                    reject_connection(stream, "Too many simultaneous requests.");
-                    continue;
-                };
-                let connection = WorkerConnection {
-                    stream,
-                    _permit: permit,
-                    deadline: Instant::now() + REQUEST_TIMEOUT,
-                };
-                match sender.try_send(connection) {
-                    Ok(()) => {}
-                    Err(TrySendError::Full(connection)) => {
-                        reject_connection(connection.stream, "The Shamar service is busy.");
-                    }
-                    Err(TrySendError::Disconnected(_)) => {
-                        return Err("Shamar's request workers stopped.".to_owned());
-                    }
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+    serve_connections(listener, sender, limiter)
+}
+
+fn serve_connections(
+    listener: UnixListener,
+    sender: mpsc::SyncSender<WorkerConnection>,
+    limiter: Arc<ConnectionLimiter>,
+) -> Result<(), String> {
+    let mut pending = Vec::with_capacity(CONNECTION_QUEUE);
+    let mut poll_fds = Vec::with_capacity(CONNECTION_QUEUE + 1);
+
+    loop {
+        pending.retain(|connection: &PendingConnection| connection.deadline > Instant::now());
+        poll_fds.clear();
+        poll_fds.push(libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        poll_fds.extend(pending.iter().map(|connection| libc::pollfd {
+            fd: connection.stream.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }));
+
+        let polled_pending_count = pending.len();
+        // SAFETY: the vector contains initialized pollfd entries and stays alive and
+        // unchanged for the duration of poll; the call only updates their revents fields.
+        let ready = unsafe {
+            libc::poll(
+                poll_fds.as_mut_ptr(),
+                poll_fds.len() as libc::nfds_t,
+                poll_timeout(&pending),
+            )
+        };
+        if ready < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(format!("Could not wait for service requests: {error}"));
+        }
+
+        let listener_events = poll_fds[0].revents;
+        if listener_events & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+            return Err("The Shamar socket stopped working.".to_owned());
+        }
+        if listener_events & libc::POLLIN != 0 {
+            accept_connections(&listener, &mut pending, &limiter);
+        }
+
+        for index in (0..polled_pending_count).rev() {
+            if poll_fds[index + 1].revents == 0 {
+                continue;
+            }
+            match read_ready_request(
+                &mut pending[index].stream,
+                &mut pending[index].request_bytes,
+            ) {
+                Ok(false) => {}
+                Err(_) => {
+                    pending.swap_remove(index);
+                }
+                Ok(true) => {
+                    let connection = pending.swap_remove(index);
+                    dispatch_connection(connection, &sender)?;
                 }
             }
-            Err(error) => eprintln!("shamar-service: socket error: {error}"),
         }
     }
-    Ok(())
+}
+
+fn poll_timeout(pending: &[PendingConnection]) -> libc::c_int {
+    pending
+        .iter()
+        .map(|connection| {
+            connection
+                .deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+        })
+        .min()
+        .map(|milliseconds| milliseconds.clamp(1, libc::c_int::MAX as u128) as libc::c_int)
+        .unwrap_or(-1)
+}
+
+fn accept_connections(
+    listener: &UnixListener,
+    pending: &mut Vec<PendingConnection>,
+    limiter: &Arc<ConnectionLimiter>,
+) {
+    for _ in 0..CONNECTION_QUEUE {
+        let (stream, _) = match listener.accept() {
+            Ok(connection) => connection,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                eprintln!("shamar-service: socket error: {error}");
+                return;
+            }
+        };
+        if pending.len() >= CONNECTION_QUEUE {
+            continue;
+        }
+        if let Err(error) = stream.set_nonblocking(true) {
+            eprintln!("shamar-service: could not prepare socket: {error}");
+            continue;
+        }
+        let peer = match peer_from_socket(&stream) {
+            Ok(peer) => peer,
+            Err(message) => {
+                eprintln!("shamar-service: {message}");
+                continue;
+            }
+        };
+        let Some(permit) = limiter.acquire(peer.uid) else {
+            reject_nonblocking(stream, "Too many simultaneous requests.");
+            continue;
+        };
+        pending.push(PendingConnection {
+            stream,
+            _permit: permit,
+            peer,
+            deadline: Instant::now() + REQUEST_TIMEOUT,
+            request_bytes: Zeroizing::new(Vec::with_capacity(MAX_IPC_BYTES.min(4096))),
+        });
+    }
+}
+
+fn dispatch_connection(
+    mut pending: PendingConnection,
+    sender: &mpsc::SyncSender<WorkerConnection>,
+) -> Result<(), String> {
+    pending
+        .stream
+        .set_nonblocking(false)
+        .map_err(|error| error.to_string())?;
+    let connection = WorkerConnection {
+        stream: pending.stream,
+        _permit: pending._permit,
+        peer: pending.peer,
+        deadline: pending.deadline,
+        request_bytes: pending.request_bytes,
+    };
+    match sender.try_send(connection) {
+        Ok(()) => Ok(()),
+        Err(TrySendError::Full(connection)) => {
+            reject_connection(connection.stream, "The Shamar service is busy.");
+            drop(connection._permit);
+            Ok(())
+        }
+        Err(TrySendError::Disconnected(_)) => Err("Shamar's request workers stopped.".to_owned()),
+    }
+}
+
+fn reject_nonblocking(mut stream: UnixStream, message: &str) {
+    if stream.set_nonblocking(false).is_ok() {
+        reject_connection(stream, message);
+    }
 }
 
 fn reject_connection(mut stream: UnixStream, message: &str) {
