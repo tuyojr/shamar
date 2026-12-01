@@ -156,7 +156,7 @@ fn unlock_changes_the_profile_root_only_after_the_children() {
 }
 
 #[test]
-fn tree_owner_update_does_not_follow_links_and_locks_hardlinked_files() {
+fn tree_owner_update_does_not_follow_links_or_change_outside_hardlinks() {
     let temp = TestDirectory::new();
     let profile = temp.path().join("profile");
     std::fs::create_dir(&profile).expect("create profile folder");
@@ -192,12 +192,14 @@ fn tree_owner_update_does_not_follow_links_and_locks_hardlinked_files() {
     } else {
         (owner_uid, owner_gid)
     };
-    set_tree_owner(&profile, uid, gid).expect("set profile owner and permissions");
+    let hardlink_owner = current_owner(&hardlink_target);
+
+    assert!(set_tree_owner(&profile, uid, gid).is_err());
 
     assert_eq!(mode(&symlink_target), 0o644);
     assert_eq!(mode(&outside_file), 0o644);
-    assert_eq!(mode(&hardlink_target), 0o600);
-    assert_eq!(current_owner(&hardlink_target), (uid, gid));
+    assert_eq!(mode(&hardlink_target), 0o644);
+    assert_eq!(current_owner(&hardlink_target), hardlink_owner);
     assert!(profile.join("linked-by-symlink").is_symlink());
     assert!(profile.join("linked-by-directory-symlink").is_symlink());
 }
