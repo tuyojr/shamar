@@ -37,7 +37,7 @@ pub(super) fn handle_request(request: Request, peer: Peer, state: &Arc<ServiceSt
     }
 
     match request {
-        Request::List => list_profiles_for_user(peer),
+        Request::List => list_profiles_for_user(peer, state),
         Request::Unlock {
             profile_id,
             code,
@@ -51,7 +51,11 @@ pub(super) fn handle_request(request: Request, peer: Peer, state: &Arc<ServiceSt
     }
 }
 
-fn list_profiles_for_user(peer: Peer) -> Response {
+fn list_profiles_for_user(peer: Peer, state: &ServiceState) -> Response {
+    let unavailable = match state.unavailable.lock() {
+        Ok(unavailable) => unavailable.clone(),
+        Err(_) => return Response::error("Shamar could not check profile status."),
+    };
     match read_config() {
         Ok(config) => Response {
             ok: true,
@@ -60,14 +64,25 @@ fn list_profiles_for_user(peer: Peer) -> Response {
                 .profiles
                 .into_iter()
                 .filter(|profile| profile.desktop_uid == peer.uid)
-                .map(|profile| ProfileSummary {
-                    id: profile.id,
-                    name: profile.name,
+                .map(|profile| {
+                    let is_unavailable = unavailable.contains(&profile.id);
+                    ProfileSummary {
+                        id: profile.id,
+                        name: profile_display_name(&profile.name, is_unavailable),
+                    }
                 })
                 .collect(),
             locked: false,
         },
         Err(message) => Response::error(message),
+    }
+}
+
+pub(super) fn profile_display_name(name: &str, unavailable: bool) -> String {
+    if unavailable {
+        format!("{name} (unavailable)")
+    } else {
+        name.to_owned()
     }
 }
 
