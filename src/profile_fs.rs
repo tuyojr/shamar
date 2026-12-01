@@ -11,6 +11,7 @@ mod copy;
 pub use copy::{copy_profile_tree, copy_regular_file, create_private_directory};
 
 const MAX_PROFILE_TREE_DEPTH: usize = 256;
+pub const HARD_LINKED_FILES_REASON: &str = "profile contains hard-linked files";
 
 struct DirectoryFrame {
     directory: File,
@@ -27,17 +28,45 @@ enum RootUpdateOrder {
 /// Changes ownership and permissions without resolving entries through mutable paths.
 ///
 /// Each directory is re-owned and made private before its entries are read. Symlinks are
-/// skipped. Trees containing hard-linked regular files are rejected so ownership changes cannot
-/// affect files outside the profile.
+/// skipped. Hard-linked regular files are left unchanged so ownership changes cannot affect files
+/// outside the profile. The caller can disable the profile when this occurs.
 pub fn set_tree_owner(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
-    let root = open_absolute_directory(path)?;
-    update_tree(root, uid, gid, RootUpdateOrder::First)
+    if set_tree_owner_report(path, uid, gid)? {
+        return Err(hard_link_error());
+    }
+    Ok(())
 }
 
 /// Opens a profile while keeping its root directory inaccessible until its contents are ready.
 pub fn set_tree_owner_for_unlock(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
+    if set_tree_owner_for_unlock_report(path, uid, gid)? {
+        return Err(hard_link_error());
+    }
+    Ok(())
+}
+
+/// Updates a profile tree and reports whether shared regular files were left unchanged.
+pub fn set_tree_owner_report(path: &Path, uid: u32, gid: u32) -> io::Result<bool> {
+    set_tree_owner_report_with_order(path, uid, gid, RootUpdateOrder::First)
+}
+
+/// Updates a profile for access and reports whether shared regular files blocked the unlock.
+pub fn set_tree_owner_for_unlock_report(path: &Path, uid: u32, gid: u32) -> io::Result<bool> {
+    set_tree_owner_report_with_order(path, uid, gid, RootUpdateOrder::Last)
+}
+
+fn set_tree_owner_report_with_order(
+    path: &Path,
+    uid: u32,
+    gid: u32,
+    root_order: RootUpdateOrder,
+) -> io::Result<bool> {
     let root = open_absolute_directory(path)?;
-    update_tree(root, uid, gid, RootUpdateOrder::Last)
+    update_tree(root, uid, gid, root_order)
+}
+
+fn hard_link_error() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, HARD_LINKED_FILES_REASON)
 }
 
 /// Sets ownership and mode on one directory without following symbolic links.
@@ -130,7 +159,7 @@ fn file_from_fd(fd: i32) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-fn update_tree(root: File, uid: u32, gid: u32, root_order: RootUpdateOrder) -> io::Result<()> {
+fn update_tree(root: File, uid: u32, gid: u32, root_order: RootUpdateOrder) -> io::Result<bool> {
     let mut stack = Vec::with_capacity(MAX_PROFILE_TREE_DEPTH + 1);
     let root_to_unlock = if matches!(root_order, RootUpdateOrder::Last) {
         Some(root.try_clone()?)
@@ -143,6 +172,7 @@ fn update_tree(root: File, uid: u32, gid: u32, root_order: RootUpdateOrder) -> i
         (uid, gid)
     };
     stack.push(open_directory_frame(root, 0, root_uid, root_gid)?);
+    let mut has_hardlinked_files = false;
 
     while !stack.is_empty() {
         let next_entry = match stack.last_mut() {
@@ -190,27 +220,29 @@ fn update_tree(root: File, uid: u32, gid: u32, root_order: RootUpdateOrder) -> i
             continue;
         }
         if metadata.st_nlink > 1 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "profile contains a file with more than one link",
-            ));
+            has_hardlinked_files = true;
+            continue;
         }
 
         let file = open_regular_file_at(parent_fd, &name)?;
         let file_metadata = file.metadata()?;
-        if !matches_entry(&metadata, &file_metadata) || file_metadata.nlink() > 1 {
+        if !matches_entry(&metadata, &file_metadata) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "profile file changed or has more than one link during ownership update",
+                "profile file changed during ownership update",
             ));
+        }
+        if file_metadata.nlink() > 1 {
+            has_hardlinked_files = true;
+            continue;
         }
         update_regular_file(&file, uid, gid)?;
     }
 
-    if let Some(root) = root_to_unlock {
+    if !has_hardlinked_files && let Some(root) = root_to_unlock {
         update_directory_owner(&root, uid, gid)?;
     }
-    Ok(())
+    Ok(has_hardlinked_files)
 }
 
 fn open_directory_frame(
