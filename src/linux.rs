@@ -15,6 +15,22 @@ pub fn effective_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// Waits for readiness on Unix file descriptors.
+///
+/// `timeout_ms` follows the `poll(2)` convention: a negative value waits without a timeout.
+pub fn poll(fds: &mut [libc::pollfd], timeout_ms: libc::c_int) -> io::Result<usize> {
+    let count = libc::nfds_t::try_from(fds.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "too many poll descriptors"))?;
+    // SAFETY: the slice provides `count` initialized pollfd values and remains borrowed for
+    // the call; poll only writes readiness flags into those values.
+    let result = unsafe { libc::poll(fds.as_mut_ptr(), count, timeout_ms) };
+    if result < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(result as usize)
+    }
+}
+
 /// Binds a Unix socket while denying group and other access during creation.
 ///
 /// The previous process umask is restored on success or error. Call this before starting
