@@ -103,7 +103,11 @@ sudo gpasswd -d "$USER" shamar
 
 Sign out and back in for the group change to take effect. Package removal stops and disables `shamar.service`.
 
+APT may offer to remove `libpam-google-authenticator` afterward if no other package uses it. Run `sudo apt autoremove` only if you want APT to remove those unused dependencies too.
+
 Shamar leaves its profile accounts and data in place. Snap profile data stays under `/var/snap/chromium/common/shamar`; Flatpak Chromium and Google Chrome profile data stays under `/var/lib/shamar/profiles`. Settings and authenticator secrets stay under `/etc/shamar`. Back up anything you want to keep before deleting them. Shamar 1.0.0 has no profile deletion command, so run `sudo shamar-admin list` before uninstalling if you plan to remove profiles manually. Remove the `shamar` group only after removing all its members. If no account still uses it, remove the group with `sudo groupdel shamar`.
+
+The screenshots show the authenticator setup key. Treat that key as exposed and replace it before using that profile.
 
 ## License
 
