@@ -11,5 +11,8 @@ fn authenticator_scan_code_is_a_square_matrix() {
 
 #[test]
 fn authenticator_label_is_percent_encoded() {
-    assert_eq!(percent_encode(b"Shamar:Work & Home"), "Shamar%3AWork%20%26%20Home");
+    assert_eq!(
+        percent_encode(b"Shamar:Work & Home"),
+        "Shamar%3AWork%20%26%20Home"
+    );
 }
