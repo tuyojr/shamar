@@ -1,8 +1,8 @@
 use super::auth::authenticate;
 use super::session::{ActiveSession, ServiceState, supervise_session, terminate_child_group};
 use super::system::{
-    CallerDetails, caller_details, gid_for_name, set_tree_owner, set_tree_owner_with_root_fallback,
-    user_ids,
+    CallerDetails, TreeLockOutcome, caller_details, gid_for_name,
+    set_tree_owner_with_root_fallback, user_ids,
 };
 use super::{Peer, SETPRIV_PATH};
 use shamar::browser::{FLATPAK_APP_ID, FLATPAK_PATH, GOOGLE_CHROME_PATH, SNAP_CHROMIUM_PATH};
@@ -64,7 +64,11 @@ fn prepare_profile(
     let profile_owner = user_ids(&profile.pam_user)?;
     authenticate(&profile.pam_user, code)?;
 
-    if let Err(message) = set_tree_owner(&profile.data_dir, peer.uid, peer.gid) {
+    if let Err(message) = shamar::profile_fs::set_tree_owner_for_unlock(
+        std::path::Path::new(&profile.data_dir),
+        peer.uid,
+        peer.gid,
+    ) {
         return Err(restore_after_failure(
             profile,
             profile_owner,
@@ -269,11 +273,25 @@ fn restore_profile_owner(
     owner: (u32, u32),
     state: &ServiceState,
 ) -> Result<(), String> {
-    set_tree_owner_with_root_fallback(&profile.data_dir, owner.0, owner.1).map_err(|error| {
-        state.mark_profile_unavailable(&profile.id);
-        format!(
-            "Could not re-lock profile {}: {error}. Further unlocks are disabled until Shamar restarts",
-            profile.id
-        )
-    })
+    match set_tree_owner_with_root_fallback(&profile.data_dir, owner.0, owner.1) {
+        TreeLockOutcome::ProfileAccount => Ok(()),
+        TreeLockOutcome::RootFallback { account_error } => {
+            state.mark_profile_unavailable(&profile.id);
+            Err(format!(
+                "Profile {} at {} was secured to root and disabled after relock failed: {account_error}",
+                profile.id, profile.data_dir
+            ))
+        }
+        TreeLockOutcome::Unsecured {
+            account_error,
+            root_error,
+        } => {
+            state.mark_profile_unavailable(&profile.id);
+            eprintln!(
+                "shamar-service security error: profile {} at {} could not be secured after a failed open: profile account error: {account_error}; root fallback error: {root_error}; stopping service",
+                profile.id, profile.data_dir
+            );
+            std::process::exit(1);
+        }
+    }
 }
