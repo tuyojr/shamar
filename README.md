@@ -21,7 +21,7 @@ Google Chrome's official Linux download is available from [Google](https://suppo
 Then install the downloaded file and add your desktop account to the Shamar group:
 
 ```sh
-sudo apt install ./shamar_1.2.0+*_amd64.deb
+sudo apt install ./shamar_1.2.1+*_amd64.deb
 sudo usermod -aG shamar "$USER"
 ```
 
@@ -82,7 +82,7 @@ An administrator can remove a profile's authenticator and Linux account while ke
 sudo shamar-admin remove work
 ```
 
-To set it up again, add the same ID. Shamar reuses its saved browser data and creates a new authenticator. The command refuses to remove a profile while a supported browser is running for that desktop account.
+To set it up again, add the same ID from the same Linux account. Shamar reuses its saved browser data and creates a new authenticator. It refuses to hand that data to a different account. Data removed by Shamar 1.2.0 or earlier has no owner record and cannot be added this way. The command refuses to remove a profile while that protected profile is open; other browser windows can stay open.
 
 ## Import an existing Chromium profile
 
@@ -130,7 +130,8 @@ Shamar uses the [MIT License](LICENSE). You may use, change, combine, and sell i
 - Shamar supports Ubuntu GNOME on Wayland and the Chromium snap, Flatpak Chromium, and Google Chrome `.deb` package.
 - A local administrator can change the setup or read profile files.
 - Shamar changes ownership and permissions to protect profile files. It cannot revoke access through file handles a process opened before the profile was locked.
-- A hard-linked file points to the same data from every path. Locking it changes ownership and permissions on all links, so outside links may become inaccessible to the desktop account.
+- Shamar refuses to lock or open a profile tree containing a hard-linked file. Remove the extra link before trying again; Shamar will not change data outside the profile.
+- The idle timer is meant to lock a profile when you step away. A program already running as your desktop account can keep sending activity messages, so this does not protect against malware running as that account.
 - Snap and Flatpak can manage browser processes outside Shamar's process group; shutdown behavior needs confirmation on a real Ubuntu desktop. Idle time during system suspend also needs real-machine verification.
 - If a profile can only be locked to root, Shamar marks it unavailable and continues serving other profiles. The app shows “unavailable”; restart Shamar to retry the profile account. If neither owner change works, Shamar refuses to start or stops after the browser closes. Check the service log, repair the profile path and permissions, then run `sudo systemctl restart shamar.service`.
 - If the computer's storage refuses both owner changes, Shamar cannot guarantee that profile is protected. Fix the storage or permissions problem before using that profile again.
