@@ -86,7 +86,6 @@ pub(super) fn init() -> Result<(), String> {
         })?;
     }
     println!("Shamar folders are ready.");
-    println!("If your account was just added to shamar, sign out and back in.");
     Ok(())
 }
 
