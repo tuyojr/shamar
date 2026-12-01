@@ -226,7 +226,7 @@ fn profile_tree_copy_rejects_excessive_nesting() {
     let source = temp.path().join("source");
     std::fs::create_dir(&source).expect("create source folder");
     let mut current = source.clone();
-    for _ in 0..65 {
+    for _ in 0..257 {
         current.push("nested");
         std::fs::create_dir(&current).expect("create nested source folder");
     }
