@@ -10,7 +10,7 @@ use std::path::{Component, Path};
 mod copy;
 pub use copy::{copy_profile_tree, copy_regular_file, create_private_directory};
 
-const MAX_PROFILE_TREE_DEPTH: usize = 64;
+const MAX_PROFILE_TREE_DEPTH: usize = 256;
 
 struct DirectoryFrame {
     directory: File,
@@ -20,17 +20,12 @@ struct DirectoryFrame {
 
 /// Changes ownership and permissions without resolving entries through mutable paths.
 ///
-/// Directories are made non-writable before their entries are read. Symlinks and files with
-/// multiple hard links are left alone so this operation cannot change an object outside the tree.
+/// Each directory is re-owned and made private before its entries are read. Symlinks are
+/// skipped. Hard-linked regular files are locked through the shared inode so an outside link
+/// cannot keep the profile data readable by the desktop account.
 pub fn set_tree_owner(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
     let root = open_absolute_directory(path)?;
-    let result = root
-        .try_clone()
-        .and_then(|tree| update_tree(tree, uid, gid));
-    if result.is_err() {
-        let _ = set_mode(&root, 0);
-    }
-    result
+    update_tree(root, uid, gid)
 }
 
 /// Sets ownership and mode on one directory without following symbolic links.
@@ -125,7 +120,7 @@ fn file_from_fd(fd: i32) -> io::Result<File> {
 
 fn update_tree(root: File, uid: u32, gid: u32) -> io::Result<()> {
     let mut stack = Vec::with_capacity(MAX_PROFILE_TREE_DEPTH + 1);
-    stack.push(open_directory_frame(root, 0)?);
+    stack.push(open_directory_frame(root, 0, uid, gid)?);
 
     while !stack.is_empty() {
         let next_entry = match stack.last_mut() {
@@ -134,10 +129,7 @@ fn update_tree(root: File, uid: u32, gid: u32) -> io::Result<()> {
         };
 
         let Some(entry) = next_entry else {
-            if let Some(frame) = stack.pop() {
-                set_owner(&frame.directory, uid, gid)?;
-                set_mode(&frame.directory, 0o700)?;
-            }
+            stack.pop();
             continue;
         };
 
@@ -154,12 +146,6 @@ fn update_tree(root: File, uid: u32, gid: u32) -> io::Result<()> {
             continue;
         }
         if kind == libc::S_IFDIR {
-            if depth >= MAX_PROFILE_TREE_DEPTH {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "profile folder nesting is too deep",
-                ));
-            }
             let child = open_directory_at(parent_fd, &name)?;
             if !matches_entry(&metadata, &child.metadata()?) {
                 return Err(io::Error::new(
@@ -167,7 +153,15 @@ fn update_tree(root: File, uid: u32, gid: u32) -> io::Result<()> {
                     "profile directory changed during ownership update",
                 ));
             }
-            stack.push(open_directory_frame(child, depth + 1)?);
+            let next_depth = depth + 1;
+            let frame = open_directory_frame(child, next_depth, uid, gid)?;
+            if next_depth > MAX_PROFILE_TREE_DEPTH {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "profile folder nesting is too deep",
+                ));
+            }
+            stack.push(frame);
             continue;
         }
         if kind != libc::S_IFREG {
@@ -176,8 +170,11 @@ fn update_tree(root: File, uid: u32, gid: u32) -> io::Result<()> {
 
         let file = open_regular_file_at(parent_fd, &name)?;
         let file_metadata = file.metadata()?;
-        if !matches_entry(&metadata, &file_metadata) || file_metadata.nlink() > 1 {
-            continue;
+        if !matches_entry(&metadata, &file_metadata) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "profile file changed during ownership update",
+            ));
         }
         update_regular_file(&file, uid, gid)?;
     }
@@ -185,8 +182,15 @@ fn update_tree(root: File, uid: u32, gid: u32) -> io::Result<()> {
     Ok(())
 }
 
-fn open_directory_frame(directory: File, depth: usize) -> io::Result<DirectoryFrame> {
+fn open_directory_frame(
+    directory: File,
+    depth: usize,
+    uid: u32,
+    gid: u32,
+) -> io::Result<DirectoryFrame> {
     set_mode(&directory, frozen_directory_mode())?;
+    set_owner(&directory, uid, gid)?;
+    set_mode(&directory, 0o700)?;
     let entries = fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd()))?;
     Ok(DirectoryFrame {
         directory,
@@ -196,17 +200,8 @@ fn open_directory_frame(directory: File, depth: usize) -> io::Result<DirectoryFr
 }
 
 fn update_regular_file(file: &File, uid: u32, gid: u32) -> io::Result<()> {
-    let original = file.metadata()?;
-    if original.nlink() > 1 {
-        return Ok(());
-    }
-
+    set_mode(file, 0)?;
     set_owner(file, uid, gid)?;
-    if file.metadata()?.nlink() > 1 {
-        set_owner(file, original.uid(), original.gid())?;
-        set_mode(file, original.mode() & 0o7777)?;
-        return Ok(());
-    }
     set_mode(file, 0o600)
 }
 
