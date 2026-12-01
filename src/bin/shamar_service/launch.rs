@@ -1,6 +1,9 @@
 use super::auth::authenticate;
 use super::session::{ActiveSession, ServiceState, supervise_session, terminate_child_group};
-use super::system::{CallerDetails, caller_details, gid_for_name, set_tree_owner, user_ids};
+use super::system::{
+    CallerDetails, caller_details, gid_for_name, set_tree_owner, set_tree_owner_with_retry,
+    user_ids,
+};
 use super::{Peer, SETPRIV_PATH};
 use shamar::browser::{FLATPAK_APP_ID, FLATPAK_PATH, GOOGLE_CHROME_PATH, SNAP_CHROMIUM_PATH};
 use shamar::{Browser, Profile, Response, SessionInfo};
@@ -25,7 +28,7 @@ pub(super) fn unlock_reserved(
     peer: Peer,
     state: &Arc<ServiceState>,
 ) -> Response {
-    let context = match prepare_profile(profile, code, peer) {
+    let context = match prepare_profile(profile, code, peer, state) {
         Ok(context) => context,
         Err(message) => return Response::error(message),
     };
@@ -33,8 +36,12 @@ pub(super) fn unlock_reserved(
     let child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            restore_profile_owner(profile, context.profile_owner);
-            return Response::error(format!("Chromium could not start: {error}"));
+            return Response::error(restore_after_failure(
+                profile,
+                context.profile_owner,
+                state,
+                format!("Chromium could not start: {error}"),
+            ));
         }
     };
 
@@ -48,6 +55,7 @@ fn prepare_profile(
     profile: &Profile,
     code: Zeroizing<String>,
     peer: Peer,
+    state: &ServiceState,
 ) -> Result<LaunchContext, String> {
     if profile.desktop_uid != peer.uid {
         return Err("That profile belongs to a different desktop account.".to_owned());
@@ -57,14 +65,22 @@ fn prepare_profile(
     authenticate(&profile.pam_user, code)?;
 
     if let Err(message) = set_tree_owner(&profile.data_dir, peer.uid, peer.gid) {
-        restore_profile_owner(profile, profile_owner);
-        return Err(format!("The profile could not be opened: {message}"));
+        return Err(restore_after_failure(
+            profile,
+            profile_owner,
+            state,
+            format!("The profile could not be opened: {message}"),
+        ));
     }
     let profile_group = match gid_for_name(&profile.pam_user) {
         Ok(gid) => gid,
         Err(message) => {
-            restore_profile_owner(profile, profile_owner);
-            return Err(message);
+            return Err(restore_after_failure(
+                profile,
+                profile_owner,
+                state,
+                message,
+            ));
         }
     };
 
@@ -157,8 +173,12 @@ fn start_session_supervisor(
     });
     if let Err(message) = insert_active_session(profile, &session, state) {
         let _ = terminate_child_group(child);
-        restore_profile_owner(profile, profile_owner);
-        return Err(message);
+        return Err(restore_after_failure(
+            profile,
+            profile_owner,
+            state,
+            message,
+        ));
     }
 
     let profile_for_thread = profile.clone();
@@ -182,8 +202,12 @@ fn start_session_supervisor(
     if let Err(error) = supervisor {
         remove_active_session(&profile.id, state);
         let _ = terminate_child_group(child);
-        restore_profile_owner(profile, profile_owner);
-        return Err(format!("Shamar could not watch the profile: {error}"));
+        return Err(restore_after_failure(
+            profile,
+            profile_owner,
+            state,
+            format!("Shamar could not watch the profile: {error}"),
+        ));
     }
     send_child_to_supervisor(sender, child, profile, profile_owner, state)
 }
@@ -211,8 +235,12 @@ fn send_child_to_supervisor(
     if let Err(error) = sender.send(child) {
         remove_active_session(&profile.id, state);
         let _ = terminate_child_group(error.0);
-        restore_profile_owner(profile, profile_owner);
-        return Err("Shamar could not watch the profile.".to_owned());
+        return Err(restore_after_failure(
+            profile,
+            profile_owner,
+            state,
+            "Shamar could not watch the profile.".to_owned(),
+        ));
     }
     Ok(())
 }
@@ -223,6 +251,29 @@ fn remove_active_session(profile_id: &str, state: &ServiceState) {
     }
 }
 
-fn restore_profile_owner(profile: &Profile, owner: (u32, u32)) {
-    let _ = set_tree_owner(&profile.data_dir, owner.0, owner.1);
+fn restore_after_failure(
+    profile: &Profile,
+    owner: (u32, u32),
+    state: &ServiceState,
+    mut message: String,
+) -> String {
+    if let Err(error) = restore_profile_owner(profile, owner, state) {
+        message.push_str("; ");
+        message.push_str(&error);
+    }
+    message
+}
+
+fn restore_profile_owner(
+    profile: &Profile,
+    owner: (u32, u32),
+    state: &ServiceState,
+) -> Result<(), String> {
+    set_tree_owner_with_retry(&profile.data_dir, owner.0, owner.1).map_err(|error| {
+        state.mark_profile_unavailable(&profile.id);
+        format!(
+            "Could not re-lock profile {}: {error}. Further unlocks are disabled until Shamar restarts",
+            profile.id
+        )
+    })
 }
