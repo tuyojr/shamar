@@ -9,7 +9,11 @@ fn reads_authenticator_prompt_without_needing_a_newline() {
     let mut output = Vec::new();
 
     assert!(read_until(&mut input, &mut output, &[CODE_PROMPT]).expect("read prompt"));
-    assert!(String::from_utf8(output).expect("utf8 output").ends_with(CODE_PROMPT));
+    assert!(
+        String::from_utf8(output)
+            .expect("utf8 output")
+            .ends_with(CODE_PROMPT)
+    );
 }
 
 #[test]
