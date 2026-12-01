@@ -1,4 +1,4 @@
-use super::{desktop_uid_from_env, write_config_file};
+use super::{desktop_uid_from_env, username_for_uid_in_passwd, write_config_file};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -38,6 +38,12 @@ fn sudo_desktop_user_remains_supported() {
         desktop_uid_from_env(TEST_PASSWD, None, Some("bubba")),
         Ok(1000)
     );
+}
+
+#[test]
+fn saved_owner_lookup_uses_the_account_name_for_a_uid() {
+    assert_eq!(username_for_uid_in_passwd(TEST_PASSWD, 1000), Some("bubba"));
+    assert_eq!(username_for_uid_in_passwd(TEST_PASSWD, 2000), None);
 }
 
 impl TestDirectory {
