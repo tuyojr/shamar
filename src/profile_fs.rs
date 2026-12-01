@@ -18,6 +18,12 @@ struct DirectoryFrame {
     depth: usize,
 }
 
+#[derive(Clone, Copy)]
+enum RootUpdateOrder {
+    First,
+    Last,
+}
+
 /// Changes ownership and permissions without resolving entries through mutable paths.
 ///
 /// Each directory is re-owned and made private before its entries are read. Symlinks are
@@ -25,7 +31,13 @@ struct DirectoryFrame {
 /// cannot keep the profile data readable by the desktop account.
 pub fn set_tree_owner(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
     let root = open_absolute_directory(path)?;
-    update_tree(root, uid, gid)
+    update_tree(root, uid, gid, RootUpdateOrder::First)
+}
+
+/// Opens a profile while keeping its root directory inaccessible until its contents are ready.
+pub fn set_tree_owner_for_unlock(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
+    let root = open_absolute_directory(path)?;
+    update_tree(root, uid, gid, RootUpdateOrder::Last)
 }
 
 /// Sets ownership and mode on one directory without following symbolic links.
@@ -118,9 +130,19 @@ fn file_from_fd(fd: i32) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-fn update_tree(root: File, uid: u32, gid: u32) -> io::Result<()> {
+fn update_tree(root: File, uid: u32, gid: u32, root_order: RootUpdateOrder) -> io::Result<()> {
     let mut stack = Vec::with_capacity(MAX_PROFILE_TREE_DEPTH + 1);
-    stack.push(open_directory_frame(root, 0, uid, gid)?);
+    let root_to_unlock = if matches!(root_order, RootUpdateOrder::Last) {
+        Some(root.try_clone()?)
+    } else {
+        None
+    };
+    let (root_uid, root_gid) = if matches!(root_order, RootUpdateOrder::Last) {
+        (0, 0)
+    } else {
+        (uid, gid)
+    };
+    stack.push(open_directory_frame(root, 0, root_uid, root_gid)?);
 
     while !stack.is_empty() {
         let next_entry = match stack.last_mut() {
@@ -179,6 +201,9 @@ fn update_tree(root: File, uid: u32, gid: u32) -> io::Result<()> {
         update_regular_file(&file, uid, gid)?;
     }
 
+    if let Some(root) = root_to_unlock {
+        update_directory_owner(&root, uid, gid)?;
+    }
     Ok(())
 }
 
@@ -188,15 +213,19 @@ fn open_directory_frame(
     uid: u32,
     gid: u32,
 ) -> io::Result<DirectoryFrame> {
-    set_mode(&directory, frozen_directory_mode())?;
-    set_owner(&directory, uid, gid)?;
-    set_mode(&directory, 0o700)?;
+    update_directory_owner(&directory, uid, gid)?;
     let entries = fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd()))?;
     Ok(DirectoryFrame {
         directory,
         entries,
         depth,
     })
+}
+
+fn update_directory_owner(directory: &File, uid: u32, gid: u32) -> io::Result<()> {
+    set_mode(directory, frozen_directory_mode())?;
+    set_owner(directory, uid, gid)?;
+    set_mode(directory, 0o700)
 }
 
 fn update_regular_file(file: &File, uid: u32, gid: u32) -> io::Result<()> {
