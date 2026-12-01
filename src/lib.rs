@@ -7,6 +7,8 @@ pub mod config_lock;
 pub mod linux;
 #[allow(unsafe_code)]
 pub mod profile_fs;
+
+pub const LEGACY_OWNER_CONFIRMATION_PREFIX: &str = "Legacy saved profile data has no owner record.";
 pub mod protocol;
 pub mod validation;
 
