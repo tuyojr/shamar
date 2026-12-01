@@ -16,8 +16,9 @@ pub(super) fn run() {
             }
         }
         Some("import") if args.len() == 4 => import::import_profile(&args[1], &args[2], &args[3]),
+        Some("remove") if args.len() == 2 => setup::remove_profile(&args[1]),
         Some("list") if args.len() == 1 => config::list_profiles(),
-        _ => Err("Usage: shamar-admin init | add <id> <name> [--browser snap|flatpak|chrome] | import <id> <user-data-dir> <profile-dir> | list".to_owned()),
+        _ => Err("Usage: shamar-admin init | add <id> <name> [--browser snap|flatpak|chrome] | import <id> <user-data-dir> <profile-dir> | remove <id> | list".to_owned()),
     };
 
     if let Err(message) = result {
