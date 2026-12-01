@@ -1,4 +1,4 @@
-use shamar::profile_fs::{set_directory_owner, set_tree_owner};
+use shamar::profile_fs::{set_directory_owner, set_tree_owner, set_tree_owner_for_unlock};
 use std::fs::hard_link;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -112,6 +112,47 @@ fn tree_owner_update_locks_directories_before_rejecting_excessive_depth() {
         std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
             .expect("restore temporary test folder permissions");
     }
+}
+
+#[test]
+#[ignore = "requires root to verify owner changes and the locked-root crash state"]
+fn failed_unlock_keeps_the_profile_root_locked_until_children_are_ready() {
+    let temp = TestDirectory::new();
+    let profile = temp.path().join("profile");
+    std::fs::create_dir(&profile).expect("create profile folder");
+    let mut deepest = profile.clone();
+    for _ in 0..257 {
+        deepest.push("nested");
+        std::fs::create_dir(&deepest).expect("create nested profile folder");
+    }
+
+    assert!(set_tree_owner_for_unlock(&profile, 65_534, 65_534).is_err());
+    assert_eq!(current_owner(&profile), (0, 0));
+    assert_eq!(mode(&profile), 0o700);
+    assert_eq!(current_owner(&profile.join("nested")), (65_534, 65_534));
+}
+
+#[test]
+#[ignore = "requires root to verify owner changes between Linux accounts"]
+fn unlock_changes_the_profile_root_only_after_the_children() {
+    let temp = TestDirectory::new();
+    let profile = temp.path().join("profile");
+    let nested = profile.join("Default");
+    let preferences = nested.join("Preferences");
+    std::fs::create_dir_all(&nested).expect("create profile folders");
+    std::fs::write(&preferences, "settings").expect("write profile settings");
+    set_tree_owner(&profile, 65_534, 65_534).expect("lock profile to its service account");
+
+    set_tree_owner_for_unlock(&profile, 65_533, 65_533)
+        .expect("open the complete tree for the desktop account");
+
+    assert_eq!(current_owner(&profile), (65_533, 65_533));
+    assert_eq!(current_owner(&nested), (65_533, 65_533));
+    assert_eq!(current_owner(&preferences), (65_533, 65_533));
+    assert_eq!(
+        std::fs::read_to_string(preferences).expect("read profile file"),
+        "settings"
+    );
 }
 
 #[test]
