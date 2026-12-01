@@ -134,7 +134,7 @@ fn process_effective_uid(status: &str) -> Option<u32> {
 
 fn process_uses_profile(command_line: &[u8], profile_data_dir: &Path) -> bool {
     let path = profile_data_dir.as_os_str().as_bytes();
-    let arguments = command_line.split(|byte| *byte == 0);
+    let mut arguments = command_line.split(|byte| *byte == 0);
     arguments.clone().any(|argument| {
         argument
             .strip_prefix(b"--user-data-dir=")
