@@ -116,34 +116,5 @@ pub fn parse_request(bytes: &[u8]) -> Result<Request, String> {
         return Err("The request is too large or empty.".to_owned());
     }
 
-    let value: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|_| "The request was not valid.".to_owned())?;
-    validate_request_fields(&value)?;
     serde_json::from_slice(bytes).map_err(|_| "The request was not valid.".to_owned())
-}
-
-fn validate_request_fields(value: &serde_json::Value) -> Result<(), String> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| "The request was not valid.".to_owned())?;
-    let action = object
-        .get("action")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "The request was not valid.".to_owned())?;
-    let allowed_fields: &[&str] = match action {
-        "list" => &["action"],
-        "unlock" => &["action", "profile_id", "code", "session"],
-        "heartbeat" => &["action", "profile_id", "idle_ms"],
-        "lock" => &["action", "profile_id"],
-        _ => return Err("The request was not valid.".to_owned()),
-    };
-
-    if object.len() != allowed_fields.len()
-        || object
-            .keys()
-            .any(|field| !allowed_fields.contains(&field.as_str()))
-    {
-        return Err("The request was not valid.".to_owned());
-    }
-    Ok(())
 }
