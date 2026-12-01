@@ -79,13 +79,6 @@ pub(super) fn ensure_profile_browser_closed(
             Ok(directory) => directory,
             Err(_) => continue,
         };
-        let comm = match read_process_file(&process_directory, "comm") {
-            Ok(comm) => comm,
-            Err(_) => continue,
-        };
-        if !is_supported_browser_process(&comm) {
-            continue;
-        }
         let status = match read_process_file(&process_directory, "status") {
             Ok(status) => status,
             Err(_) => continue,
@@ -93,11 +86,17 @@ pub(super) fn ensure_profile_browser_closed(
         if process_effective_uid(&status) != Some(target_uid) {
             continue;
         }
-        let command_line = match read_process_bytes(&process_directory, "cmdline") {
-            Ok(command_line) => command_line,
-            Err(_) => continue,
-        };
-        if process_uses_profile(&command_line, profile_data_dir) {
+        let command_line_uses_profile = read_process_file(&process_directory, "comm")
+            .ok()
+            .is_some_and(|comm| {
+                is_supported_browser_process(&comm)
+                    && read_process_bytes(&process_directory, "cmdline").is_ok_and(|command_line| {
+                        process_uses_profile(&command_line, profile_data_dir)
+                    })
+            });
+        if command_line_uses_profile
+            || process_has_open_profile_path(&process_directory, profile_data_dir)
+        {
             return Err("Close this Shamar profile before removing it.".to_owned());
         }
     }
@@ -115,6 +114,33 @@ pub(super) fn read_process_file(
 fn read_process_bytes(process_directory: &File, file_name: &str) -> std::io::Result<Vec<u8>> {
     let directory_path = format!("/proc/self/fd/{}", process_directory.as_raw_fd());
     std::fs::read(Path::new(&directory_path).join(file_name))
+}
+
+fn process_has_open_profile_path(process_directory: &File, profile_data_dir: &Path) -> bool {
+    let directory_path = format!("/proc/self/fd/{}", process_directory.as_raw_fd());
+    let profile_path = profile_data_dir.as_os_str().as_bytes();
+    let open_files = Path::new(&directory_path).join("fd");
+    let has_open_file = std::fs::read_dir(open_files)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+        .any(|target| path_matches_open_file(target.as_os_str().as_bytes(), profile_path));
+    has_open_file
+        || ["cwd", "root"].into_iter().any(|entry| {
+            std::fs::read_link(Path::new(&directory_path).join(entry)).is_ok_and(|target| {
+                path_matches_open_file(target.as_os_str().as_bytes(), profile_path)
+            })
+        })
+        || read_process_bytes(process_directory, "maps")
+            .ok()
+            .is_some_and(|maps| {
+                maps.split(|byte| *byte == b'\n').any(|line| {
+                    line.split(|byte| byte.is_ascii_whitespace())
+                        .nth(5)
+                        .is_some_and(|path| path_matches_open_file(path, profile_path))
+                })
+            })
 }
 
 fn is_supported_browser_process(comm: &str) -> bool {
@@ -156,6 +182,11 @@ fn argument_value(argument: &[u8]) -> Option<&[u8]> {
 
 fn path_matches(value: &[u8], path: &[u8]) -> bool {
     value == path || (value.starts_with(path) && value.get(path.len()) == Some(&b'/'))
+}
+
+fn path_matches_open_file(value: &[u8], path: &[u8]) -> bool {
+    let value = value.strip_suffix(b" (deleted)").unwrap_or(value);
+    path_matches(value, path)
 }
 
 #[cfg(test)]
