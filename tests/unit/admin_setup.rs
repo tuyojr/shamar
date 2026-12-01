@@ -1,4 +1,4 @@
-use super::{path_exists, take_profile, validate_saved_profile_data};
+use super::{path_exists, saved_owner_matches, take_profile, validate_saved_profile_data};
 use shamar::{Browser, Config, Profile};
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
@@ -67,7 +67,14 @@ fn saved_profile_validation_accepts_a_missing_profile() {
     let home = temp.0.join("work");
     let data_dir = home.join("data");
 
-    assert!(!validate_saved_profile_data(&home, &data_dir).expect("check missing data"));
+    assert!(!validate_saved_profile_data(&home, &data_dir, "work", 1000)
+        .expect("check missing data"));
+}
+
+#[test]
+fn saved_profile_data_can_only_return_to_the_same_account_id() {
+    assert!(saved_owner_matches(1000, 1000));
+    assert!(!saved_owner_matches(1000, 1001));
 }
 
 #[test]
@@ -78,7 +85,7 @@ fn saved_profile_validation_rejects_a_linked_profile_folder() {
     let home = temp.0.join("work");
     symlink(target, &home).expect("link profile folder");
 
-    assert!(validate_saved_profile_data(&home, &home.join("data")).is_err());
+    assert!(validate_saved_profile_data(&home, &home.join("data"), "work", 1000).is_err());
 }
 
 fn profile(id: &str) -> Profile {
