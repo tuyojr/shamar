@@ -71,7 +71,7 @@ pub(super) fn unlock_profile(
         }
         Ok(reply) => {
             widgets.status.set_text(&reply.message);
-            super::profiles::refresh_picker(&widgets.profile_picker, profile_id);
+            let _ = super::profiles::refresh_picker(&widgets.profile_picker, profile_id);
         }
         Err(message) => widgets.status.set_text(&message),
     }
