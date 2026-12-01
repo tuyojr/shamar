@@ -39,6 +39,20 @@ pub(super) struct SetupResult {
     pub(super) recovery_codes: Vec<String>,
 }
 
+struct SetupOptions {
+    id: String,
+    name: String,
+    browser: String,
+    adopt_legacy_data: bool,
+}
+
+struct SetupIo<'a> {
+    events: &'a mpsc::Sender<Event>,
+    inputs: &'a mpsc::Receiver<Input>,
+    shared_stdin: &'a Arc<Mutex<Option<ChildStdin>>>,
+    cancelled: &'a AtomicBool,
+}
+
 enum Input {
     Code(Zeroizing<String>),
     Cancel,
@@ -79,16 +93,19 @@ pub(super) fn start(
     let worker_stdin = Arc::clone(&stdin);
     let worker_cancelled = Arc::clone(&cancelled);
     thread::spawn(move || {
-        let result = run_setup(
-            &id,
-            &name,
-            &browser,
+        let options = SetupOptions {
+            id,
+            name,
+            browser,
             adopt_legacy_data,
-            &events,
-            &inputs,
-            &worker_stdin,
-            &worker_cancelled,
-        );
+        };
+        let io = SetupIo {
+            events: &events,
+            inputs: &inputs,
+            shared_stdin: &worker_stdin,
+            cancelled: &worker_cancelled,
+        };
+        let result = run_setup(options, io);
         let _ = events.send(Event::Finished(result));
     });
     Controller {
@@ -98,20 +115,23 @@ pub(super) fn start(
     }
 }
 
-fn run_setup(
-    id: &str,
-    name: &str,
-    browser: &str,
-    adopt_legacy_data: bool,
-    events: &mpsc::Sender<Event>,
-    inputs: &mpsc::Receiver<Input>,
-    shared_stdin: &Arc<Mutex<Option<ChildStdin>>>,
-    cancelled: &AtomicBool,
-) -> Result<SetupResult, String> {
+fn run_setup(options: SetupOptions, io: SetupIo<'_>) -> Result<SetupResult, String> {
+    let SetupOptions {
+        id,
+        name,
+        browser,
+        adopt_legacy_data,
+    } = options;
+    let SetupIo {
+        events,
+        inputs,
+        shared_stdin,
+        cancelled,
+    } = io;
     if cancelled.load(Ordering::Acquire) {
         return Err("Profile setup was cancelled.".to_owned());
     }
-    let mut child = launch_admin(id, name, browser, adopt_legacy_data)?;
+    let mut child = launch_admin(&id, &name, &browser, adopt_legacy_data)?;
     let Some(stderr) = child.stderr.take() else {
         let _ = child.kill();
         let _ = child.wait();
@@ -172,7 +192,7 @@ fn run_setup(
         }
     };
     output.zeroize();
-    let qr = match QrImage::for_authenticator(&secret, name) {
+    let qr = match QrImage::for_authenticator(&secret, &name) {
         Ok(qr) => qr,
         Err(error) => {
             fail_child(&mut child, &mut stdout, shared_stdin);
