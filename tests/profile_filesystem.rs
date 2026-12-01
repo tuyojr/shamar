@@ -65,7 +65,7 @@ fn tree_owner_update_handles_deep_folders_iteratively() {
     let profile = temp.path().join("profile");
     std::fs::create_dir(&profile).expect("create profile folder");
     let mut deepest = profile.clone();
-    for _ in 0..64 {
+    for _ in 0..80 {
         deepest.push("nested");
         std::fs::create_dir(&deepest).expect("create nested profile folder");
     }
@@ -78,21 +78,35 @@ fn tree_owner_update_handles_deep_folders_iteratively() {
 }
 
 #[test]
-fn tree_owner_update_rejects_excessive_depth_and_closes_the_root() {
+fn tree_owner_update_locks_directories_before_rejecting_excessive_depth() {
     let temp = TestDirectory::new();
     let profile = temp.path().join("profile");
     std::fs::create_dir(&profile).expect("create profile folder");
     let mut directories = vec![profile.clone()];
     let mut current = profile.clone();
-    for _ in 0..65 {
+    for _ in 0..257 {
         current.push("nested");
         std::fs::create_dir(&current).expect("create nested profile folder");
         directories.push(current.clone());
     }
-    let (uid, gid) = current_owner(temp.path());
+    let (owner_uid, owner_gid) = current_owner(temp.path());
+    let (uid, gid) = if shamar::linux::effective_uid() == 0 {
+        (65_534, 65_534)
+    } else {
+        (owner_uid, owner_gid)
+    };
 
     assert!(set_tree_owner(&profile, uid, gid).is_err());
-    assert_eq!(mode(&profile), 0);
+    assert_eq!(mode(&profile), 0o700);
+    assert_eq!(current_owner(&profile), (uid, gid));
+    assert_eq!(
+        mode(directories.last().expect("deepest directory exists")),
+        0o700
+    );
+    assert_eq!(
+        current_owner(directories.last().expect("deepest directory exists")),
+        (uid, gid)
+    );
 
     for directory in directories {
         std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
@@ -101,7 +115,7 @@ fn tree_owner_update_rejects_excessive_depth_and_closes_the_root() {
 }
 
 #[test]
-fn tree_owner_update_does_not_follow_links_or_change_hardlinked_files() {
+fn tree_owner_update_does_not_follow_links_and_locks_hardlinked_files() {
     let temp = TestDirectory::new();
     let profile = temp.path().join("profile");
     std::fs::create_dir(&profile).expect("create profile folder");
@@ -131,12 +145,18 @@ fn tree_owner_update_does_not_follow_links_or_change_hardlinked_files() {
     hard_link(&hardlink_target, profile.join("linked-by-hardlink"))
         .expect("create profile hardlink");
 
-    let (uid, gid) = current_owner(temp.path());
+    let (owner_uid, owner_gid) = current_owner(temp.path());
+    let (uid, gid) = if shamar::linux::effective_uid() == 0 {
+        (65_534, 65_534)
+    } else {
+        (owner_uid, owner_gid)
+    };
     set_tree_owner(&profile, uid, gid).expect("set profile owner and permissions");
 
     assert_eq!(mode(&symlink_target), 0o644);
     assert_eq!(mode(&outside_file), 0o644);
-    assert_eq!(mode(&hardlink_target), 0o644);
+    assert_eq!(mode(&hardlink_target), 0o600);
+    assert_eq!(current_owner(&hardlink_target), (uid, gid));
     assert!(profile.join("linked-by-symlink").is_symlink());
     assert!(profile.join("linked-by-directory-symlink").is_symlink());
 }
