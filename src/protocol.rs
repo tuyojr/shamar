@@ -1,4 +1,6 @@
-use serde::{Deserialize, Serialize};
+use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
@@ -116,5 +118,81 @@ pub fn parse_request(bytes: &[u8]) -> Result<Request, String> {
         return Err("The request is too large or empty.".to_owned());
     }
 
+    validate_request_fields(bytes)?;
     serde_json::from_slice(bytes).map_err(|_| "The request was not valid.".to_owned())
+}
+
+fn validate_request_fields(bytes: &[u8]) -> Result<(), String> {
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    let fields = TopLevelFields::deserialize(&mut deserializer)
+        .map_err(|_| "The request was not valid.".to_owned())?;
+    deserializer
+        .end()
+        .map_err(|_| "The request was not valid.".to_owned())?;
+
+    let allowed = match fields.action.as_str() {
+        "list" => &["action"][..],
+        "unlock" => &["action", "profile_id", "code", "session"],
+        "heartbeat" => &["action", "profile_id", "idle_ms"],
+        "lock" => &["action", "profile_id"],
+        _ => return Err("The request was not valid.".to_owned()),
+    };
+
+    if fields
+        .names
+        .iter()
+        .any(|name| !allowed.contains(&name.as_str()))
+    {
+        return Err("The request was not valid.".to_owned());
+    }
+
+    Ok(())
+}
+
+struct TopLevelFields {
+    action: String,
+    names: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for TopLevelFields {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_map(TopLevelFieldsVisitor)
+    }
+}
+
+struct TopLevelFieldsVisitor;
+
+impl<'de> Visitor<'de> for TopLevelFieldsVisitor {
+    type Value = TopLevelFields;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a Shamar request object")
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut action = None;
+        let mut names = Vec::new();
+
+        while let Some(name) = map.next_key::<String>()? {
+            if names.contains(&name) {
+                return Err(serde::de::Error::custom("duplicate request field"));
+            }
+            names.push(name.clone());
+
+            if name == "action" {
+                action = Some(map.next_value::<String>()?);
+            } else {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+
+        let action = action.ok_or_else(|| serde::de::Error::missing_field("action"))?;
+        Ok(TopLevelFields { action, names })
+    }
 }
