@@ -184,7 +184,7 @@ fn relock_finished_session(profile: &Profile, owner: (u32, u32)) -> TreeLockOutc
     }
 }
 
-fn profile_is_current(config: &shamar::Config, profile: &Profile) -> bool {
+pub(super) fn profile_is_current(config: &shamar::Config, profile: &Profile) -> bool {
     config.profiles.iter().any(|current| {
         current.id == profile.id
             && current.pam_user == profile.pam_user
