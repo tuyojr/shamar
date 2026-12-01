@@ -53,7 +53,8 @@ pub(super) fn unlock_profile(
         Ok(reply) if reply.ok => {
             widgets.active_profile.replace(Some(profile_id.to_owned()));
             widgets.lock_button.set_sensitive(true);
-            widgets.status
+            widgets
+                .status
                 .set_text("Profile open. It closes after five minutes without activity.");
         }
         Ok(reply) => widgets.status.set_text(&reply.message),
