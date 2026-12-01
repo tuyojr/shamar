@@ -1,9 +1,10 @@
 use super::qr_code::QrImage;
 use std::io::{Read, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
+use std::thread::JoinHandle;
 use zeroize::{Zeroize, Zeroizing};
 
 const CODE_PROMPT: &str = "Enter code from app (-1 to skip):";
@@ -11,6 +12,22 @@ const SECRET_PREFIX: &str = "Your new secret key is: ";
 const CODE_CONFIRMED: &str = "Code confirmed";
 const RECOVERY_HEADER: &str = "Your emergency scratch codes are:";
 const MAX_OUTPUT_BYTES: usize = 128 * 1024;
+
+struct ChildErrorOutput(JoinHandle<Zeroizing<Vec<u8>>>);
+
+impl ChildErrorOutput {
+    fn capture(stderr: ChildStderr) -> Result<Self, String> {
+        thread::Builder::new()
+            .name("shamar-setup-errors".to_owned())
+            .spawn(move || read_child_error_output(stderr))
+            .map(Self)
+            .map_err(|_| "Shamar could not read profile setup errors.".to_owned())
+    }
+
+    fn finish(self) -> Zeroizing<Vec<u8>> {
+        self.0.join().unwrap_or_else(|_| Zeroizing::new(Vec::new()))
+    }
+}
 
 pub(super) enum Event {
     Ready(QrImage),
@@ -92,14 +109,31 @@ fn run_setup(
         return Err("Profile setup was cancelled.".to_owned());
     }
     let mut child = launch_admin(id, name, browser)?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "Shamar could not start profile setup.".to_owned())?;
-    let stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| "Shamar could not start profile setup.".to_owned())?;
+    let Some(stderr) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Shamar could not read profile setup errors.".to_owned());
+    };
+    let stderr = match ChildErrorOutput::capture(stderr) {
+        Ok(stderr) => stderr,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        drop(stderr);
+        return Err("Shamar could not start profile setup.".to_owned());
+    };
+    let Some(stdin) = child.stdin.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        drop(stderr);
+        return Err("Shamar could not start profile setup.".to_owned());
+    };
     if let Ok(mut shared) = shared_stdin.lock() {
         *shared = Some(stdin);
     } else {
@@ -119,7 +153,9 @@ fn run_setup(
     };
     if !prompt_ready {
         drop_shared_stdin(shared_stdin);
-        let _ = child.wait();
+        if let Err(error) = child_result(&mut child, stderr) {
+            return Err(error);
+        }
         return Err(if cancelled.load(Ordering::Acquire) {
             "Profile setup was cancelled.".to_owned()
         } else {
@@ -181,7 +217,7 @@ fn run_setup(
                     drop_shared_stdin(shared_stdin);
                     let mut remaining = Zeroizing::new(Vec::new());
                     read_to_end_limited(&mut stdout, &mut remaining)?;
-                    child_result(&mut child)?;
+                    child_result(&mut child, stderr)?;
                     let recovery_codes = recovery_codes(&remaining);
                     remaining.zeroize();
                     return Ok(SetupResult { recovery_codes });
@@ -221,7 +257,7 @@ fn launch_admin(id: &str, name: &str, browser: &str) -> Result<Child, String> {
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| "Shamar could not open the administrator prompt.".to_owned())
 }
@@ -307,15 +343,49 @@ fn drop_shared_stdin(stdin: &Arc<Mutex<Option<ChildStdin>>>) {
     }
 }
 
-fn child_result(child: &mut Child) -> Result<(), String> {
+fn child_result(child: &mut Child, stderr: ChildErrorOutput) -> Result<(), String> {
     let status = child
         .wait()
         .map_err(|_| "Shamar could not finish profile setup.".to_owned())?;
+    let error_output = stderr.finish();
     if status.success() {
         Ok(())
     } else {
-        Err("Shamar could not add this profile. Check the browser choice and try again.".to_owned())
+        Err(child_error_message(&error_output).unwrap_or_else(|| {
+            "Profile setup failed. Check the browser installation and Shamar service log."
+                .to_owned()
+        }))
     }
+}
+
+fn read_child_error_output(mut stderr: ChildStderr) -> Zeroizing<Vec<u8>> {
+    let mut output = Zeroizing::new(Vec::new());
+    let mut buffer = [0_u8; 2048];
+    loop {
+        match stderr.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => {
+                let remaining = MAX_OUTPUT_BYTES.saturating_sub(output.len());
+                output.extend_from_slice(&buffer[..count.min(remaining)]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    output
+}
+
+fn child_error_message(bytes: &[u8]) -> Option<String> {
+    let cleaned = String::from_utf8_lossy(bytes)
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect::<String>();
+    let detail = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if detail.is_empty() {
+        return None;
+    }
+    let detail = detail.chars().take(400).collect::<String>();
+    Some(format!("Profile setup failed: {detail}"))
 }
 
 fn recovery_codes(output: &[u8]) -> Vec<String> {
