@@ -5,50 +5,60 @@ use shamar::{Request, SessionInfo, send_request};
 use zeroize::{Zeroize, Zeroizing};
 
 pub(super) fn connect_open(button: &gtk::Button, widgets: &WindowWidgets) {
-    let picker = widgets.profile_picker.clone();
-    let code = widgets.code.clone();
-    let status = widgets.status.clone();
-    let lock_button = widgets.lock_button.clone();
-    let active_profile = widgets.active_profile.clone();
+    let widgets = WindowWidgets {
+        profile_picker: widgets.profile_picker.clone(),
+        code: widgets.code.clone(),
+        status: widgets.status.clone(),
+        lock_button: widgets.lock_button.clone(),
+        active_profile: widgets.active_profile.clone(),
+    };
     button.connect_clicked(move |_| {
-        let Some(profile_id) = picker.active_id() else {
-            status.set_text("Choose a profile first.");
+        let Some(profile_id) = widgets.profile_picker.active_id() else {
+            widgets.status.set_text("Choose a profile first.");
             return;
         };
-        let entered = Zeroizing::new(code.text().to_string());
-        code.set_text("");
+        let entered = Zeroizing::new(widgets.code.text().to_string());
+        widgets.code.set_text("");
         if entered.trim().is_empty() {
-            status.set_text("Enter an authenticator code.");
+            widgets.status.set_text("Enter an authenticator code.");
             return;
         }
-
-        let session = match SessionInfo::from_environment() {
-            Ok(session) => session,
-            Err(message) => {
-                status.set_text(&message);
-                return;
-            }
-        };
-        let mut request = Request::Unlock {
-            profile_id: profile_id.to_string(),
-            code: entered.to_string(),
-            session,
-        };
-        let reply = send_request(&request);
-        if let Request::Unlock { code, .. } = &mut request {
-            code.zeroize();
-        }
-
-        match reply {
-            Ok(reply) if reply.ok => {
-                active_profile.replace(Some(profile_id.to_string()));
-                lock_button.set_sensitive(true);
-                status.set_text("Profile open. It closes after five minutes without activity.");
-            }
-            Ok(reply) => status.set_text(&reply.message),
-            Err(message) => status.set_text(&message),
-        }
+        unlock_profile(&profile_id, entered, &widgets);
     });
+}
+
+pub(super) fn unlock_profile(
+    profile_id: &str,
+    entered: Zeroizing<String>,
+    widgets: &WindowWidgets,
+) {
+    let session = match SessionInfo::from_environment() {
+        Ok(session) => session,
+        Err(message) => {
+            widgets.status.set_text(&message);
+            return;
+        }
+    };
+    let mut request = Request::Unlock {
+        profile_id: profile_id.to_owned(),
+        code: entered.to_string(),
+        session,
+    };
+    let reply = send_request(&request);
+    if let Request::Unlock { code, .. } = &mut request {
+        code.zeroize();
+    }
+
+    match reply {
+        Ok(reply) if reply.ok => {
+            widgets.active_profile.replace(Some(profile_id.to_owned()));
+            widgets.lock_button.set_sensitive(true);
+            widgets.status
+                .set_text("Profile open. It closes after five minutes without activity.");
+        }
+        Ok(reply) => widgets.status.set_text(&reply.message),
+        Err(message) => widgets.status.set_text(&message),
+    }
 }
 
 pub(super) fn connect_lock(button: &gtk::Button, widgets: &WindowWidgets) {
