@@ -1,6 +1,8 @@
 use super::request::{REQUEST_TIMEOUT, handle_connection, read_ready_request};
 use super::session::ServiceState;
-use super::system::{gid_for_name, lock_profiles_on_startup, peer_from_socket, require_root};
+use super::system::{
+    gid_for_name, lock_profiles_on_startup, peer_from_socket, peer_is_shamar_member, require_root,
+};
 use shamar::linux;
 use shamar::{MAX_IPC_BYTES, Response, SOCKET_PATH};
 use std::collections::{HashMap, HashSet};
@@ -86,7 +88,7 @@ pub(super) fn run_service() -> Result<(), String> {
     let runtime_group = gid_for_name("shamar")?;
     linux::chown_nofollow(std::path::Path::new("/run/shamar"), 0, runtime_group)
         .map_err(|error| error.to_string())?;
-    std::fs::set_permissions("/run/shamar", std::fs::Permissions::from_mode(0o750))
+    std::fs::set_permissions("/run/shamar", std::fs::Permissions::from_mode(0o711))
         .map_err(|error| error.to_string())?;
     if let Ok(metadata) = std::fs::symlink_metadata(socket_path) {
         if !metadata.file_type().is_socket() {
@@ -97,9 +99,9 @@ pub(super) fn run_service() -> Result<(), String> {
 
     let listener = linux::bind_unix_socket(socket_path).map_err(|error| error.to_string())?;
     let group_id = runtime_group;
-    // The socket is reachable only by users added to the shamar group.
+    // The service checks current group membership from account records after accepting a peer.
     linux::chown_nofollow(socket_path, 0, group_id).map_err(|error| error.to_string())?;
-    std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o660))
+    std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o666))
         .map_err(|error| error.to_string())?;
 
     let state = Arc::new(ServiceState {
@@ -268,6 +270,21 @@ fn accept_connections(
                 continue;
             }
         };
+        match peer_is_shamar_member(peer) {
+            Ok(true) => {}
+            Ok(false) => {
+                reject_nonblocking(
+                    stream,
+                    "Your desktop account is not in the shamar group. Ask an administrator to add it.",
+                );
+                continue;
+            }
+            Err(error) => {
+                eprintln!("shamar-service: could not verify group access: {error}");
+                reject_nonblocking(stream, "Shamar could not verify access to this account.");
+                continue;
+            }
+        }
         let Some(permit) = limiter.acquire(peer.uid) else {
             reject_nonblocking(stream, "Too many simultaneous requests.");
             continue;
