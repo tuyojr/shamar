@@ -39,14 +39,14 @@ pub(super) fn start(widgets: &WindowWidgets) {
                 Ok(reply) => {
                     active_profiles.borrow_mut().remove(&profile_id);
                     status.set_text(&reply.message);
-                    super::profiles::refresh_picker(&profile_picker, &profile_id);
+                    let _ = super::profiles::refresh_picker(&profile_picker, &profile_id);
                 }
                 Err(_) => {
                     active_profiles.borrow_mut().remove(&profile_id);
                     status.set_text(
                         "Shamar could not confirm the profile is locked. Check the service before using it.",
                     );
-                    super::profiles::refresh_picker(&profile_picker, &profile_id);
+                    let _ = super::profiles::refresh_picker(&profile_picker, &profile_id);
                 }
             }
         }
