@@ -104,19 +104,40 @@ pub(super) fn run(program: &str, args: &[&str]) -> Result<(), String> {
 }
 
 pub(super) fn desktop_uid() -> Result<u32, String> {
-    let name = std::env::var("SUDO_USER").map_err(|_| {
-        "Run this command with sudo from the desktop account that will use it.".to_owned()
-    })?;
-    if name == "root" {
-        return Err(
-            "Run this command with sudo from the desktop account that will use it.".to_owned(),
-        );
-    }
     let passwd = std::fs::read_to_string("/etc/passwd").map_err(|error| error.to_string())?;
-    let line = passwd
-        .lines()
-        .find(|line| line.split(':').next() == Some(name.as_str()))
-        .ok_or_else(|| "The desktop account was not found.".to_owned())?;
+    desktop_uid_from_env(
+        &passwd,
+        std::env::var("PKEXEC_UID").ok().as_deref(),
+        std::env::var("SUDO_USER").ok().as_deref(),
+    )
+}
+
+fn desktop_uid_from_env(
+    passwd: &str,
+    pkexec_uid: Option<&str>,
+    sudo_user: Option<&str>,
+) -> Result<u32, String> {
+    let line = if let Some(uid) = pkexec_uid {
+        let uid = uid
+            .parse::<u32>()
+            .map_err(|_| "The desktop account was not found.".to_owned())?;
+        passwd.lines().find(|line| {
+            line.split(':').nth(2).and_then(|field| field.parse().ok()) == Some(uid)
+        })
+    } else {
+        let name = sudo_user.ok_or_else(|| {
+            "Run this command with sudo from the desktop account that will use it.".to_owned()
+        })?;
+        if name == "root" {
+            return Err(
+                "Run this command with sudo from the desktop account that will use it.".to_owned(),
+            );
+        }
+        passwd
+            .lines()
+            .find(|line| line.split(':').next() == Some(name))
+    }
+    .ok_or_else(|| "The desktop account was not found.".to_owned())?;
     let fields = line.split(':').collect::<Vec<_>>();
     if fields.len() < 7 {
         return Err("The desktop account record is invalid.".to_owned());
