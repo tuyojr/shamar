@@ -1,5 +1,5 @@
 use super::Peer;
-use super::system::set_tree_owner_with_root_fallback;
+use super::system::{TreeLockOutcome, set_tree_owner_with_root_fallback};
 use shamar::linux;
 use shamar::{IDLE_LIMIT_MS, Profile, Response};
 use std::collections::{HashMap, HashSet};
@@ -44,6 +44,19 @@ pub(super) fn heartbeat(
     {
         Some(session) => session,
         None => {
+            let is_unavailable = state
+                .unavailable
+                .lock()
+                .map(|unavailable| unavailable.contains(profile_id))
+                .unwrap_or(true);
+            if is_unavailable {
+                return Response {
+                    ok: false,
+                    message: "This profile could not be locked normally and is disabled until Shamar restarts.".to_owned(),
+                    profiles: Vec::new(),
+                    locked: true,
+                };
+            }
             return Response {
                 locked: true,
                 ..Response::success("Profile is locked.")
@@ -116,13 +129,26 @@ pub(super) fn supervise_session(
         std::process::exit(1);
     }
 
-    let lock_result = set_tree_owner_with_root_fallback(&profile.data_dir, owner.0, owner.1);
-    if let Err(error) = lock_result {
-        state.mark_profile_unavailable(&profile.id);
-        eprintln!(
-            "shamar-service: could not lock profile {}: {error}; future unlocks are disabled until the service restarts",
-            profile.id
-        );
+    match set_tree_owner_with_root_fallback(&profile.data_dir, owner.0, owner.1) {
+        TreeLockOutcome::ProfileAccount => {}
+        TreeLockOutcome::RootFallback { account_error } => {
+            state.mark_profile_unavailable(&profile.id);
+            eprintln!(
+                "shamar-service: profile {} at {} was secured to root and disabled after relock failed: {account_error}",
+                profile.id, profile.data_dir
+            );
+        }
+        TreeLockOutcome::Unsecured {
+            account_error,
+            root_error,
+        } => {
+            state.mark_profile_unavailable(&profile.id);
+            eprintln!(
+                "shamar-service security error: profile {} at {} could not be secured after Chromium closed: profile account error: {account_error}; root fallback error: {root_error}; stopping service",
+                profile.id, profile.data_dir
+            );
+            std::process::exit(1);
+        }
     }
     if let Ok(mut active) = state.active.lock() {
         active.remove(&profile.id);
