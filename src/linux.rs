@@ -76,14 +76,14 @@ pub fn chown_nofollow(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
 }
 
 fn signal_process_group(group: i32, signal: i32) -> io::Result<()> {
-    if group <= 0 {
+    if group <= 1 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "process group ID must be positive",
+            "process group ID must be greater than one",
         ));
     }
-    // SAFETY: a negative positive-ID targets only that process group; it cannot signal all
-    // processes because zero and negative group IDs are rejected above.
+    // SAFETY: a negative ID greater than one targets only that process group; it cannot
+    // signal all processes because IDs at or below one are rejected above.
     let result = unsafe { libc::kill(-group, signal) };
     if result == 0 {
         Ok(())
@@ -101,13 +101,13 @@ pub fn kill_process_group(group: i32) -> io::Result<()> {
 }
 
 pub fn process_group_exists(group: i32) -> io::Result<bool> {
-    if group <= 0 {
+    if group <= 1 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "process group ID must be positive",
+            "process group ID must be greater than one",
         ));
     }
-    // SAFETY: as above, the negative ID checks only the requested positive process group.
+    // SAFETY: as above, the negative ID checks only the requested process group greater than one.
     let result = unsafe { libc::kill(-group, 0) };
     if result == 0 {
         Ok(true)
