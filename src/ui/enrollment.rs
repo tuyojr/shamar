@@ -523,7 +523,7 @@ fn main_widgets_clone(widgets: &WindowWidgets) -> WindowWidgets {
         code: widgets.code.clone(),
         status: widgets.status.clone(),
         lock_button: widgets.lock_button.clone(),
-        active_profile: Rc::clone(&widgets.active_profile),
+        active_profiles: Rc::clone(&widgets.active_profiles),
     }
 }
 
