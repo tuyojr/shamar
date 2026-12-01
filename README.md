@@ -40,7 +40,7 @@ The package starts the background service. It installs a separate PAM file at `/
 Install the build packages:
 
 ```sh
-sudo apt install build-essential libgtk-4-dev libpam0g-dev libpam-google-authenticator pkg-config
+sudo apt install build-essential libgtk-4-dev libpam0g-dev libpam-google-authenticator pkexec pkg-config
 ```
 
 With Rust and Cargo installed, run:
@@ -54,7 +54,9 @@ The source installer adds the account that ran `sudo` to the Shamar group. Sign 
 
 ## Add a profile
 
-Run this from the desktop account that will use the profile. Use a short ID made of lowercase letters, numbers, and hyphens:
+For a guided setup, open Shamar from the app list and choose **Add profile**. Enter a name, choose the browser, scan the QR code with Google or Microsoft Authenticator, and enter the six-digit code. Shamar checks the code, shows the one-time recovery codes, and then opens the profile.
+
+You can also add a profile from the terminal. Run this from the desktop account that will use the profile. Use a short ID made of lowercase letters, numbers, and hyphens:
 
 ```sh
 sudo shamar-admin add work "Work"
