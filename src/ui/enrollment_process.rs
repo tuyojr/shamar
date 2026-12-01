@@ -164,17 +164,14 @@ fn run_setup(
                     }
                 }
                 let mut output = Zeroizing::new(Vec::new());
-                let marker = match read_until(
-                    &mut stdout,
-                    &mut output,
-                    &[CODE_PROMPT, CODE_CONFIRMED],
-                ) {
-                    Ok(marker) => marker,
-                    Err(error) => {
-                        fail_child(&mut child, &mut stdout, shared_stdin);
-                        return Err(error);
-                    }
-                };
+                let marker =
+                    match read_until(&mut stdout, &mut output, &[CODE_PROMPT, CODE_CONFIRMED]) {
+                        Ok(marker) => marker,
+                        Err(error) => {
+                            fail_child(&mut child, &mut stdout, shared_stdin);
+                            return Err(error);
+                        }
+                    };
                 if !marker {
                     let _ = child.wait();
                     return Err("Profile setup stopped. Try again.".to_owned());
