@@ -21,7 +21,7 @@ Google Chrome's official Linux download is available from [Google](https://suppo
 Then install the downloaded file and add your desktop account to the Shamar group:
 
 ```sh
-sudo apt install ./shamar_1.1.0+*_amd64.deb
+sudo apt install ./shamar_1.2.0+*_amd64.deb
 sudo usermod -aG shamar "$USER"
 ```
 
@@ -54,7 +54,7 @@ The source installer adds the account that ran `sudo` to the Shamar group. Sign 
 
 ## Add a profile
 
-For a guided setup, open Shamar from the app list and choose **Add profile**. Enter a name, choose the browser, scan the QR code with Google or Microsoft Authenticator, and enter the six-digit code. Shamar checks the code, shows the one-time recovery codes, and then opens the profile.
+For a guided setup, open Shamar from the app list and choose **Add profile**. Enter a name, choose the browser, scan the QR code with Google or Microsoft Authenticator, and enter a six-digit code to confirm the authenticator. Shamar then shows the one-time recovery codes. To open the profile, return to the main window and enter a new code.
 
 You can also add a profile from the terminal. Run this from the desktop account that will use the profile. Use a short ID made of lowercase letters, numbers, and hyphens:
 
@@ -72,7 +72,17 @@ Use `--browser snap` for Chromium snap or `--browser chrome` for Google Chrome. 
 
 Scan the QR code with Google Authenticator, Microsoft Authenticator, or another app that supports time-based codes. Keep the printed recovery codes somewhere away from this computer. Each profile has its own authenticator setup, and each recovery code works once.
 
-Open Shamar from the app list, choose the profile, and enter its code.
+Open Shamar from the app list, choose the profile, and enter a fresh code. The code used to confirm setup cannot be used to open the profile.
+
+## Remove a profile
+
+An administrator can remove a profile's authenticator and Linux account while keeping its browser data locked on disk:
+
+```sh
+sudo shamar-admin remove work
+```
+
+To set it up again, add the same ID. Shamar reuses its saved browser data and creates a new authenticator. The command refuses to remove a profile while a supported browser is running for that desktop account.
 
 ## Import an existing Chromium profile
 
@@ -107,7 +117,7 @@ Sign out and back in for the group change to take effect. Package removal stops 
 
 APT may offer to remove `libpam-google-authenticator` afterward if no other package uses it. Run `sudo apt autoremove` only if you want APT to remove those unused dependencies too.
 
-Shamar leaves its profile accounts and data in place. Snap profile data stays under `/var/snap/chromium/common/shamar`; Flatpak Chromium and Google Chrome profile data stays under `/var/lib/shamar/profiles`. Settings and authenticator secrets stay under `/etc/shamar`. Back up anything you want to keep before deleting them. Shamar 1.1.0 has no profile deletion command, so run `sudo shamar-admin list` before uninstalling if you plan to remove profiles manually. Remove the `shamar` group only after removing all its members. If no account still uses it, remove the group with `sudo groupdel shamar`.
+Shamar leaves its profile data in place. Snap profile data stays under `/var/snap/chromium/common/shamar`; Flatpak Chromium and Google Chrome profile data stays under `/var/lib/shamar/profiles`. Settings and authenticator secrets stay under `/etc/shamar`. Back up anything you want to keep before deleting them. Use `sudo shamar-admin list` to find profile IDs, then `sudo shamar-admin remove <id>` to remove each profile. Remove the `shamar` group only after removing all its members. If no account still uses it, remove the group with `sudo groupdel shamar`.
 
 The screenshots show the authenticator setup key. Treat that key as exposed and replace it before using that profile.
 
