@@ -194,6 +194,8 @@ pub(super) fn lock_all_profiles() -> Result<(), String> {
 
 pub(super) fn lock_profiles_on_startup() -> Result<HashSet<String>, String> {
     require_root()?;
+    let _profile_lock = shamar::config_lock::ProfileOperationLock::shared()
+        .map_err(|_| "Shamar could not coordinate profile setup.".to_owned())?;
     let config = match read_config() {
         Ok(config) => config,
         Err(_) if !std::path::Path::new(CONFIG_PATH).exists() => return Ok(HashSet::new()),
