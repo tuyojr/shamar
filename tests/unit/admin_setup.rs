@@ -1,4 +1,7 @@
-use super::{path_exists, saved_owner_matches, take_profile, validate_saved_profile_data};
+use super::{
+    path_exists, saved_owner_matches, take_profile, validate_saved_owner,
+    validate_saved_profile_data,
+};
 use shamar::{Browser, Config, Profile};
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
@@ -68,14 +71,34 @@ fn saved_profile_validation_accepts_a_missing_profile() {
     let data_dir = home.join("data");
 
     assert!(
-        !validate_saved_profile_data(&home, &data_dir, "work", 1000).expect("check missing data")
+        !validate_saved_profile_data(&home, &data_dir, "work", 1000, "bubba", false)
+            .expect("check missing data")
     );
 }
 
 #[test]
-fn saved_profile_data_can_only_return_to_the_same_account_id() {
-    assert!(saved_owner_matches(1000, 1000));
-    assert!(!saved_owner_matches(1000, 1001));
+fn saved_profile_data_requires_matching_uid_and_account_name() {
+    let saved = (1000, "bubba".to_owned());
+    assert!(saved_owner_matches(&saved, 1000, "bubba"));
+    assert!(!saved_owner_matches(&saved, 1001, "bubba"));
+    assert!(!saved_owner_matches(&saved, 1000, "another-user"));
+}
+
+#[test]
+fn legacy_saved_data_needs_explicit_adoption() {
+    assert!(validate_saved_owner(None, 1000, "bubba", false).is_err());
+    assert!(validate_saved_owner(None, 1000, "bubba", true).is_ok());
+
+    let old_uid_only_record = Some((1000, String::new()));
+    assert!(validate_saved_owner(old_uid_only_record.clone(), 1000, "bubba", false).is_err());
+    assert!(validate_saved_owner(old_uid_only_record, 1000, "bubba", true).is_ok());
+}
+
+#[test]
+fn adoption_does_not_allow_reusing_another_account_profile() {
+    let other_account = Some((1001, "another-user".to_owned()));
+
+    assert!(validate_saved_owner(other_account, 1000, "bubba", true).is_err());
 }
 
 #[test]
@@ -86,7 +109,10 @@ fn saved_profile_validation_rejects_a_linked_profile_folder() {
     let home = temp.0.join("work");
     symlink(target, &home).expect("link profile folder");
 
-    assert!(validate_saved_profile_data(&home, &home.join("data"), "work", 1000).is_err());
+    assert!(
+        validate_saved_profile_data(&home, &home.join("data"), "work", 1000, "bubba", false)
+            .is_err()
+    );
 }
 
 fn profile(id: &str) -> Profile {
