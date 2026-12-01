@@ -1,5 +1,5 @@
 use super::Peer;
-use super::system::set_tree_owner_with_retry;
+use super::system::set_tree_owner_with_root_fallback;
 use shamar::linux;
 use shamar::{IDLE_LIMIT_MS, Profile, Response};
 use std::collections::{HashMap, HashSet};
@@ -96,32 +96,28 @@ pub(super) fn supervise_session(
     session: Arc<ActiveSession>,
     state: Arc<ServiceState>,
 ) {
-    let child_group = child.id() as i32;
-    loop {
+    let stop_result = loop {
         if session_should_lock(&session, Instant::now()) {
-            let _ = terminate_child_group(child);
-            break;
+            break terminate_child_group(child);
         }
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(_)) => break terminate_child_group(child),
             Ok(None) => thread::sleep(Duration::from_millis(250)),
-            Err(_) => {
-                let _ = terminate_child_group(child);
-                break;
-            }
+            Err(_) => break terminate_child_group(child),
         }
+    };
+
+    if let Err(error) = stop_result {
+        state.mark_profile_unavailable(&profile.id);
+        eprintln!(
+            "shamar-service: could not stop Chromium for profile {}: {error}; stopping Shamar so systemd can clean up the service group",
+            profile.id
+        );
+        std::process::exit(1);
     }
 
-    let lock_result = set_tree_owner_with_retry(&profile.data_dir, owner.0, owner.1);
+    let lock_result = set_tree_owner_with_root_fallback(&profile.data_dir, owner.0, owner.1);
     if let Err(error) = lock_result {
-        if linux::process_group_exists(child_group).unwrap_or(true)
-            && let Err(kill_error) = linux::kill_process_group(child_group)
-        {
-            eprintln!(
-                "shamar-service: could not stop Chromium for profile {}: {kill_error}",
-                profile.id
-            );
-        }
         state.mark_profile_unavailable(&profile.id);
         eprintln!(
             "shamar-service: could not lock profile {}: {error}; future unlocks are disabled until the service restarts",
@@ -146,30 +142,43 @@ pub(super) fn session_should_lock(session: &ActiveSession, now: Instant) -> bool
 pub(super) fn terminate_child_group(mut child: Child) -> Result<(), String> {
     let group = child.id() as i32;
     let _ = linux::terminate_process_group(group);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    if wait_for_child_group_exit(&mut child, group, Duration::from_secs(3))? {
+        return Ok(());
+    }
+
+    let _ = linux::kill_process_group(group);
+    if wait_for_child_group_exit(&mut child, group, Duration::from_secs(2))? {
+        Ok(())
+    } else {
+        Err("Chromium process group remained after SIGKILL".to_owned())
+    }
+}
+
+fn wait_for_child_group_exit(
+    child: &mut Child,
+    group: i32,
+    timeout: Duration,
+) -> Result<bool, String> {
+    let deadline = Instant::now() + timeout;
     let mut child_exited = false;
     loop {
         if !child_exited {
-            match child.try_wait() {
-                Ok(Some(_)) => child_exited = true,
-                Ok(None) => {}
-                Err(error) => return Err(error.to_string()),
-            }
+            child_exited = child
+                .try_wait()
+                .map_err(|error| error.to_string())?
+                .is_some();
         }
-        let group_exists = linux::process_group_exists(group).unwrap_or(true);
-        if child_exited && !group_exists {
-            return Ok(());
+        let group_gone = match linux::process_group_exists(group) {
+            Ok(exists) => !exists,
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => true,
+            Err(error) => return Err(error.to_string()),
+        };
+        if child_exited && group_gone {
+            return Ok(true);
         }
         if Instant::now() >= deadline {
-            break;
+            return Ok(false);
         }
         thread::sleep(Duration::from_millis(100));
-    }
-    let _ = linux::kill_process_group(group);
-    if child_exited {
-        Ok(())
-    } else {
-        let _ = child.kill();
-        child.wait().map(|_| ()).map_err(|error| error.to_string())
     }
 }
