@@ -27,8 +27,8 @@ enum RootUpdateOrder {
 /// Changes ownership and permissions without resolving entries through mutable paths.
 ///
 /// Each directory is re-owned and made private before its entries are read. Symlinks are
-/// skipped. Hard-linked regular files are locked through the shared inode so an outside link
-/// cannot keep the profile data readable by the desktop account.
+/// skipped. Trees containing hard-linked regular files are rejected so ownership changes cannot
+/// affect files outside the profile.
 pub fn set_tree_owner(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
     let root = open_absolute_directory(path)?;
     update_tree(root, uid, gid, RootUpdateOrder::First)
@@ -189,13 +189,19 @@ fn update_tree(root: File, uid: u32, gid: u32, root_order: RootUpdateOrder) -> i
         if kind != libc::S_IFREG {
             continue;
         }
+        if metadata.st_nlink > 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "profile contains a file with more than one link",
+            ));
+        }
 
         let file = open_regular_file_at(parent_fd, &name)?;
         let file_metadata = file.metadata()?;
-        if !matches_entry(&metadata, &file_metadata) {
+        if !matches_entry(&metadata, &file_metadata) || file_metadata.nlink() > 1 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "profile file changed during ownership update",
+                "profile file changed or has more than one link during ownership update",
             ));
         }
         update_regular_file(&file, uid, gid)?;
