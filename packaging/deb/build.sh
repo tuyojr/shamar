@@ -36,6 +36,7 @@ mkdir -p \
   "$package_root/usr/bin" \
   "$package_root/usr/lib/systemd/system" \
   "$package_root/usr/share/applications" \
+  "$package_root/usr/share/icons/hicolor/512x512/apps" \
   "$package_root/usr/share/doc/shamar" \
   "$package_root/etc/pam.d" \
   "$dist_dir"
@@ -46,6 +47,7 @@ done
 install -m 0644 "$root_dir/packaging/pam/shamar" "$package_root/etc/pam.d/shamar"
 install -m 0644 "$root_dir/packaging/systemd/shamar.service" "$package_root/usr/lib/systemd/system/shamar.service"
 install -m 0644 "$root_dir/packaging/shamar.desktop" "$package_root/usr/share/applications/shamar.desktop"
+install -m 0644 "$root_dir/shamar.png" "$package_root/usr/share/icons/hicolor/512x512/apps/shamar.png"
 install -m 0644 "$root_dir/README.md" "$package_root/usr/share/doc/shamar/README.md"
 install -m 0644 "$root_dir/LICENSE" "$package_root/usr/share/doc/shamar/copyright"
 install -m 0755 "$root_dir/packaging/deb/postinst" "$package_root/DEBIAN/postinst"
@@ -60,7 +62,7 @@ Section: utils
 Priority: optional
 Architecture: $architecture
 Maintainer: Shamar maintainers
-Depends: libgtk-4-1, libpam0g, libpam-google-authenticator, systemd
+Depends: libgtk-4-1, libpam0g, libpam-google-authenticator, pkexec, systemd
 Description: authenticator-protected browser profiles
  Shamar asks for an authenticator code before opening a protected Chromium or Chrome profile.
 EOF
