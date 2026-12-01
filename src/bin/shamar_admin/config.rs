@@ -114,6 +114,21 @@ pub(super) fn desktop_uid() -> Result<u32, String> {
     )
 }
 
+pub(super) fn username_for_uid(uid: u32) -> Result<String, String> {
+    let passwd = std::fs::read_to_string("/etc/passwd").map_err(|error| error.to_string())?;
+    username_for_uid_in_passwd(&passwd, uid)
+        .map(str::to_owned)
+        .ok_or_else(|| "The desktop account was not found.".to_owned())
+}
+
+fn username_for_uid_in_passwd(passwd: &str, uid: u32) -> Option<&str> {
+    passwd
+        .lines()
+        .find(|line| line.split(':').nth(2).and_then(|field| field.parse().ok()) == Some(uid))
+        .and_then(|line| line.split(':').next())
+        .filter(|name| !name.is_empty())
+}
+
 fn desktop_uid_from_env(
     passwd: &str,
     pkexec_uid: Option<&str>,
