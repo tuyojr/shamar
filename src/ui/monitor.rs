@@ -8,6 +8,7 @@ pub(super) fn start(widgets: &WindowWidgets) {
     let active_profiles = widgets.active_profiles.clone();
     let status = widgets.status.clone();
     let lock_button = widgets.lock_button.clone();
+    let profile_picker = widgets.profile_picker.clone();
     glib::timeout_add_seconds_local(2, move || {
         let profile_ids = active_profiles.borrow().iter().cloned().collect::<Vec<_>>();
         if profile_ids.is_empty() {
@@ -35,13 +36,17 @@ pub(super) fn start(widgets: &WindowWidgets) {
                 idle_ms,
             }) {
                 Ok(reply) if reply.ok && !reply.locked => {}
-                Ok(_) => {
+                Ok(reply) => {
                     active_profiles.borrow_mut().remove(&profile_id);
-                    status.set_text("Profile locked. Enter a new code to open it again.");
+                    status.set_text(&reply.message);
+                    super::profiles::refresh_picker(&profile_picker, &profile_id);
                 }
                 Err(_) => {
                     active_profiles.borrow_mut().remove(&profile_id);
-                    status.set_text("Shamar could not check the session. The profile was locked.");
+                    status.set_text(
+                        "Shamar could not confirm the profile is locked. Check the service before using it.",
+                    );
+                    super::profiles::refresh_picker(&profile_picker, &profile_id);
                 }
             }
         }
