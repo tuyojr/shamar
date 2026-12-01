@@ -1,6 +1,7 @@
 use super::browser::{ensure_profile_root, select_browser};
 use super::config::{
-    desktop_uid, group_exists, load_or_empty_config, run, user_exists, write_config,
+    desktop_uid, group_exists, load_or_empty_config, run, user_exists, username_for_uid,
+    write_config,
 };
 use super::filesystem::set_owner_recursive;
 use shamar::{Browser, CONFIG_PATH, Config, Profile, valid_id, valid_profile_name};
@@ -93,6 +94,7 @@ pub(super) fn add_profile(
     id: &str,
     name: &str,
     requested_browser: Option<Browser>,
+    adopt_legacy_data: bool,
 ) -> Result<(), String> {
     if !valid_id(id) {
         return Err("Use a short ID with lowercase letters, numbers, and hyphens.".to_owned());
@@ -116,6 +118,7 @@ pub(super) fn add_profile(
     }
 
     let desktop_uid = desktop_uid()?;
+    let desktop_name = username_for_uid(desktop_uid)?;
     let browser = select_browser(requested_browser)?;
     init()?;
     let profile_root = ensure_profile_root(browser)?;
@@ -136,7 +139,14 @@ pub(super) fn add_profile(
                 .to_owned(),
         );
     }
-    let reuse_data = validate_saved_profile_data(&home, &data_dir, id, desktop_uid)?;
+    let reuse_data = validate_saved_profile_data(
+        &home,
+        &data_dir,
+        id,
+        desktop_uid,
+        &desktop_name,
+        adopt_legacy_data,
+    )?;
     run(
         "/usr/sbin/useradd",
         &[
@@ -287,7 +297,8 @@ pub(super) fn remove_profile(id: &str) -> Result<(), String> {
         .ok_or_else(|| "The profile folder is invalid.".to_owned())?;
     shamar::profile_fs::set_directory_owner(home, 0, 0, 0o711)
         .map_err(|error| format!("Could not lock profile folder {}: {error}", home.display()))?;
-    write_saved_owner(id, profile.desktop_uid)?;
+    let desktop_name = username_for_uid(profile.desktop_uid).unwrap_or_default();
+    write_saved_owner(id, profile.desktop_uid, &desktop_name)?;
 
     let secret_path = PathBuf::from(format!(
         "{SECRET_DIR}/{}.google_authenticator",
@@ -325,6 +336,8 @@ fn validate_saved_profile_data(
     data_dir: &Path,
     id: &str,
     desktop_uid: u32,
+    desktop_name: &str,
+    adopt_legacy_data: bool,
 ) -> Result<bool, String> {
     let home_exists = path_exists(home)?;
     let data_exists = path_exists(data_dir)?;
@@ -347,20 +360,40 @@ fn validate_saved_profile_data(
                 .to_owned(),
         );
     }
-    let saved_uid = read_saved_owner(id)?.ok_or_else(|| {
-        "Saved profile data has no owner record. Ask an administrator to check Shamar.".to_owned()
-    })?;
-    if !saved_owner_matches(saved_uid, desktop_uid) {
-        return Err(saved_owner_mismatch().to_owned());
-    }
+    validate_saved_owner(
+        read_saved_owner(id)?,
+        desktop_uid,
+        desktop_name,
+        adopt_legacy_data,
+    )?;
     Ok(true)
+}
+
+fn validate_saved_owner(
+    saved_owner: Option<(u32, String)>,
+    desktop_uid: u32,
+    desktop_name: &str,
+    adopt_legacy_data: bool,
+) -> Result<(), String> {
+    let Some(saved_owner) = saved_owner.filter(|owner| !owner.1.is_empty()) else {
+        return if adopt_legacy_data {
+            Ok(())
+        } else {
+            Err(legacy_saved_owner_error())
+        };
+    };
+    if saved_owner_matches(&saved_owner, desktop_uid, desktop_name) {
+        Ok(())
+    } else {
+        Err(saved_owner_mismatch().to_owned())
+    }
 }
 
 fn saved_owner_path(id: &str) -> PathBuf {
     Path::new(REMOVED_OWNER_DIR).join(format!("{id}.uid"))
 }
 
-fn read_saved_owner(id: &str) -> Result<Option<u32>, String> {
+fn read_saved_owner(id: &str) -> Result<Option<(u32, String)>, String> {
     let directory = Path::new(REMOVED_OWNER_DIR);
     let metadata = match std::fs::symlink_metadata(directory) {
         Ok(metadata) => metadata,
@@ -385,14 +418,19 @@ fn read_saved_owner(id: &str) -> Result<Option<u32>, String> {
     }
     let owner = std::fs::read_to_string(path)
         .map_err(|error| format!("Could not read saved profile owner: {error}"))?;
-    owner
-        .trim()
-        .parse::<u32>()
-        .map(Some)
-        .map_err(|_| "Saved profile owner record is invalid.".to_owned())
+    let mut lines = owner.lines();
+    let uid = lines
+        .next()
+        .and_then(|line| line.parse::<u32>().ok())
+        .ok_or_else(|| "Saved profile owner record is invalid.".to_owned())?;
+    let username = lines.next().unwrap_or_default().to_owned();
+    if lines.next().is_some() {
+        return Err("Saved profile owner record is invalid.".to_owned());
+    }
+    Ok(Some((uid, username)))
 }
 
-fn write_saved_owner(id: &str, uid: u32) -> Result<(), String> {
+fn write_saved_owner(id: &str, uid: u32, username: &str) -> Result<(), String> {
     ensure_saved_owner_directory()?;
     let path = saved_owner_path(id);
     let existing = read_saved_owner(id)?;
@@ -406,7 +444,7 @@ fn write_saved_owner(id: &str, uid: u32) -> Result<(), String> {
     let mut file = options
         .open(path)
         .map_err(|error| format!("Could not write saved profile owner: {error}"))?;
-    writeln!(file, "{uid}")
+    writeln!(file, "{uid}\n{username}")
         .and_then(|()| file.sync_all())
         .map_err(|error| format!("Could not save profile owner: {error}"))
 }
@@ -447,8 +485,15 @@ fn saved_owner_mismatch() -> &'static str {
     "Saved profile data belongs to another desktop account."
 }
 
-fn saved_owner_matches(saved_uid: u32, desktop_uid: u32) -> bool {
-    saved_uid == desktop_uid
+fn legacy_saved_owner_error() -> String {
+    format!(
+        "{} An administrator can confirm reuse with --adopt-saved-data.",
+        shamar::LEGACY_OWNER_CONFIRMATION_PREFIX
+    )
+}
+
+fn saved_owner_matches(saved_owner: &(u32, String), desktop_uid: u32, desktop_name: &str) -> bool {
+    saved_owner.0 == desktop_uid && saved_owner.1 == desktop_name
 }
 
 fn path_exists(path: &Path) -> Result<bool, String> {
